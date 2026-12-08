@@ -1,8 +1,9 @@
 """KGI contracts exercised with synthetic SDK rows and no broker connection."""
 
 from datetime import datetime, timezone
+from hashlib import sha256
 import json
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 import subprocess
 import sys
 import time
@@ -10,11 +11,13 @@ import time
 import pytest
 
 from core.data_api.kgi_worker import DAILY_TABLE, _stage_sdk, handle_request
+from core.data_api.context import KGI_QUERY_STAGE_FILE
 from core.data_api.manager import DataManager
 from core.data_api.models import validate_query
 from core.data_api.normalization import normalize_closed_dataset
 from core.data_api.shioaji import KGIDataClient
 from core.data_api.transport import DataAPIError
+from core.scaffold.generator import ScaffoldOptions, write_project
 
 PERSON = "fixture-person"
 PASSWORD = "fixture-secret-012345"
@@ -105,7 +108,8 @@ def request(kind="fills", **query):
 
 def test_kgi_report_retains_currency_and_broker_grain_with_reconciliation():
     sdk = Broker()
-    response = handle_request(request(), sdk_module=sdk)
+    stages = []
+    response = handle_request(request(), sdk_module=sdk, report_stage=stages.append)
     assert response["ok"] is True
     dataset = response["result"]
     assert dataset["kind"] == "realizations" and dataset["symbol"] == ""
@@ -125,6 +129,8 @@ def test_kgi_report_retains_currency_and_broker_grain_with_reconciliation():
     assert analytic["reason"] == "historical_close_pairing_unverified" and not analytic["available"]
     assert sdk.calls == ["login", ("set", ACCOUNT), ("realized", "D", "20260608", "20260609"),
                          ("statement", "D", "20260608", "20260609"), "logout"]
+    assert stages == ["signing_in", "discovering_accounts", "selecting_account",
+                      "reading_realizations", "reading_statement"]
     for sensitive in (PERSON, PASSWORD, ACCOUNT):
         assert sensitive not in json.dumps(dataset)
 
@@ -134,12 +140,36 @@ def test_kgi_empty_failure_and_partial_results_differ():
     sdk.realized = Frame()
     sdk.statement = Frame()
     assert handle_request(request(), sdk_module=sdk)["result"]["summary"]["reconciliation"]["status"] == "no_realizations"
+    sdk.statement = Frame([report_row(pnl="0"), report_row("20260609", pnl="180")])
+    check = handle_request(request(), sdk_module=sdk)["result"]["summary"]["reconciliation"]
+    assert check["status"] == "no_realizations"
+    assert check["statement_row_count"] == 2
+    assert check["differences"] == []
+    assert check["unmatched_groups"] == [
+        {"date": "2026-06-08", "symbol": "0050", "currency": "TWD", "pnl": None, "statement_pnl": "0"},
+        {"date": "2026-06-09", "symbol": "0050", "currency": "TWD", "pnl": None, "statement_pnl": "180"},
+    ]
     sdk.realized = None
     assert handle_request(request(), sdk_module=sdk)["error"]["code"] == "kgi_query_failed"
     sdk.realized = Frame([report_row(), report_row("20260609")])
     out = handle_request(request(limit=1), sdk_module=sdk)["result"]
     assert out["coverage"]["truncated"]
     assert out["summary"]["reconciliation"]["status"] == "partial_realizations"
+
+
+def test_kgi_report_counts_inclusive_taipei_dates_before_opening_a_job():
+    day_ms = 86_400_000
+    end = START + 31 * day_ms
+    query = {"market": "stock", "start_ms": START, "end_ms": end - 1}
+    assert validate_query("kgi", "fills", query)["end_ms"] == end - 1
+    manager = DataManager()
+    try:
+        with pytest.raises(DataAPIError) as exc:
+            manager.start("kgi", "fills", {**query, "end_ms": end})
+        assert exc.value.code == "kgi_report_range"
+        assert exc.value.status == 400
+    finally:
+        manager.close()
 
 
 def test_kgi_multi_account_requires_choice_and_checks_exact_account_readback():
@@ -195,9 +225,15 @@ def _popen_factory(sdk, commands):
         assert PERSON not in str(command) and PASSWORD not in str(command)
         assert all(PASSWORD not in text for text in kwargs["env"].values())
         class Worker:
+            frame = None
+
             def communicate(self, *, input=None, timeout=None):
-                frame = handle_request(json.loads(input), sdk_module=sdk)
-                return json.dumps(frame).encode(), b""
+                if input is not None:
+                    path = Path(kwargs["cwd"]) / KGI_QUERY_STAGE_FILE
+                    self.frame = handle_request(json.loads(input), sdk_module=sdk,
+                                                report_stage=lambda value: path.write_text(value, encoding="ascii"))
+                    raise subprocess.TimeoutExpired(command, timeout)
+                return json.dumps(self.frame).encode(), b""
         return Worker()
     return factory
 
@@ -222,6 +258,8 @@ def test_kgi_through_manager_owned_client_and_exports():
             time.sleep(0.01)
             state = manager.status(job["job_id"])
         assert state["status"] == "completed", state
+        assert state["progress"]["stage"] == "reading_statement"
+        assert state["authentication_verified"] is True
         assert commands[0][-1] == "core.data_api.kgi_worker"
         _, _, csv = manager.export(job["job_id"], "csv")
         assert b"reconciliation_status" in csv and b"differences_found" in csv
@@ -244,6 +282,62 @@ def test_kgi_worker_entry_sends_safe_protocol_frame_without_login():
         assert frame["result"]["login_performed"] is False
     else:
         assert frame["error"]["code"] == "sdk_unavailable"
+
+
+def test_exported_kgi_candles_replay_in_generated_project(tmp_path):
+    sdk = Broker()
+
+    def factory(provider, *, transport, credentials):
+        assert provider == "kgi" and transport is None
+        return KGIDataClient(credentials=credentials, popen_factory=_popen_factory(sdk, []))
+
+    manager = DataManager(client_factory=factory)
+    try:
+        manager.configure_credentials("kgi", api_key=PERSON, api_secret=PASSWORD)
+        query = request("candles", symbol="0050", interval="1d")["query"]
+        job = manager.start("kgi", "candles", query)
+        deadline = time.monotonic() + 8
+        state = manager.status(job["job_id"])
+        while state["status"] == "running" and time.monotonic() < deadline:
+            time.sleep(0.01)
+            state = manager.status(job["job_id"])
+        assert state["status"] == "completed", state
+        _, _, export = manager.export(job["job_id"], "json")
+    finally:
+        manager.close()
+
+    first = tmp_path / "kgi-0050.json"
+    first.write_bytes(export)
+    dataset = json.loads(export)
+    dataset["symbol"] = "006208"
+    second = tmp_path / "kgi-006208.json"
+    second.write_text(json.dumps(dataset), encoding="utf-8")
+    project = write_project(ScaffoldOptions(project_name="kgi_replay", broker="kgi",
+                                            market="tw_stock", symbols=["0050", "006208"]), tmp_path)
+    args = [sys.executable, "main.py", "--kgi-history", str(first), "--kgi-history", str(second)]
+    result = subprocess.run([*args, "--kgi-history", str(first)], cwd=project,
+                            capture_output=True, encoding="utf-8", timeout=15)
+    assert result.returncode == 0, result.stderr
+    assert "2026-06-08 至 2026-06-09" in result.stdout
+    assert "每檔 2 根" in result.stdout
+    assert "paper 模式" in result.stdout
+    assert sha256(export).hexdigest() in result.stdout
+    assert "SuperPy 還原日 K 紙上回放" in (project / "chart.html").read_text(encoding="utf-8")
+
+    dataset["rows"].pop()
+    second.write_text(json.dumps(dataset), encoding="utf-8")
+    result = subprocess.run(args, cwd=project, capture_output=True, encoding="utf-8", timeout=15)
+    assert result.returncode != 0
+    assert "交易日序列不同" in result.stderr
+
+    dataset = json.loads(export)
+    dataset["rows"][0]["close"] = "36"
+    overlap = tmp_path / "kgi-conflict.json"
+    overlap.write_text(json.dumps(dataset), encoding="utf-8")
+    result = subprocess.run([*args, "--kgi-history", str(overlap)], cwd=project,
+                            capture_output=True, encoding="utf-8", timeout=15)
+    assert result.returncode != 0
+    assert "同日但價量不同" in result.stderr
 
 
 def test_kgi_worker_stages_only_installed_distribution_files(tmp_path):

@@ -85,6 +85,8 @@ Windows 使用者可從 [v0.4.1 發行頁](https://github.com/mars-tw/anti-gambl
 > 並沿用四層安全檢查。預設生成的歷史 runner 不會送出真單；只有使用者自行填入金鑰、
 > 完成 live runner 並明確解鎖後，live adapter 才可能送單。
 
+台股紙上專案可用工作台匯出的凱基 SuperPy 還原日 K 做回放。操作見 [凱基 SuperPy 台股唯讀研究](docs/kgi-superpy.md#在紙上專案回放同一份行情)。
+
 **English TL;DR** — An honest, open-source (MIT) trading-performance analyzer for
 Taiwan securities and derivatives, US stocks, crypto and forex. It uses expectancy, significance tests (t-test +
 centered bootstrap) and out-of-sample validation to tell whether your P&L is a

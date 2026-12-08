@@ -15,7 +15,7 @@ import time
 from collections.abc import Mapping
 from typing import Any, Callable
 
-from core.data_api.context import SyncContext
+from core.data_api.context import KGI_QUERY_STAGE_FILE, SyncContext
 from core.data_api.credentials import CredentialPair
 from core.data_api.models import validate_query
 from core.data_api.providers import MAX_DATASET_BYTES, _context_now_ms, _credential_values
@@ -506,6 +506,8 @@ class _OwnedSDKDataClient:
         pending_input = payload
         stdout = b""
         stderr = b""
+        stage_path = runtime_dir / KGI_QUERY_STAGE_FILE if self.provider == "kgi" and not sdk_info else None
+        last_stage = ""
         try:
             started = self._clock()
             while True:
@@ -527,6 +529,11 @@ class _OwnedSDKDataClient:
                         stdout, stderr = process.communicate(timeout=poll_timeout)
                     break
                 except subprocess.TimeoutExpired:
+                    if stage_path is not None:
+                        stage = self._read_query_stage(stage_path)
+                        if stage and stage != last_stage:
+                            context.report_stage(stage)
+                            last_stage = stage
                     continue
             return self._parse_frame(stdout, stderr)
         except DataAPIError:
@@ -538,6 +545,16 @@ class _OwnedSDKDataClient:
         finally:
             if not _cleanup_owned_temp(runtime_dir) and self.provider == "kgi":
                 raise DataAPIError("worker_cleanup_failed")
+
+    @staticmethod
+    def _read_query_stage(path: Path) -> str:
+        try:
+            if path.is_symlink() or not path.is_file() or _is_reparse_point(path):
+                return ""
+            with path.open("rb") as stream:
+                return stream.read(32).decode("ascii")
+        except (OSError, UnicodeError):
+            return ""
 
     @staticmethod
     def _kill_owned(process: Any) -> None:

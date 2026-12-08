@@ -31,6 +31,8 @@ MAX_DATASET_BYTES = 4 * 1024 * 1024
 MAX_RANGE_MS = 31 * 24 * 60 * 60 * 1000
 DEFAULT_RANGE_MS = 24 * 60 * 60 * 1000
 FUTURE_SKEW_MS = 60 * 1000
+KGI_REPORT_MAX_DAYS = 31
+_TAIPEI_OFFSET_MS = 8 * 60 * 60 * 1000
 
 _PIONEX_SYMBOL = re.compile(r"^[A-Z0-9]{1,20}_[A-Z0-9]{1,20}$", re.ASCII)
 _ALNUM_SYMBOL = re.compile(r"^[A-Za-z0-9]{1,32}$", re.ASCII)
@@ -189,7 +191,12 @@ def validate_query(provider: str, kind: str, query: Mapping[str, Any]) -> dict[s
             raise _fail("time_range")
         if end_ms > captured_now + FUTURE_SKEW_MS:
             raise _fail("end_ms")
-        if end_ms - start_ms > MAX_RANGE_MS:
+        if provider == "kgi" and kind == "fills":
+            first_day = (start_ms + _TAIPEI_OFFSET_MS) // DEFAULT_RANGE_MS
+            last_day = (end_ms + _TAIPEI_OFFSET_MS) // DEFAULT_RANGE_MS
+            if last_day - first_day + 1 > KGI_REPORT_MAX_DAYS:
+                raise _fail("kgi_report_range")
+        elif end_ms - start_ms > MAX_RANGE_MS:
             raise _fail("time_range")
         result["start_ms"] = start_ms
         result["end_ms"] = end_ms

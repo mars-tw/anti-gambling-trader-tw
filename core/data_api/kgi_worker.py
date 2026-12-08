@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
+from functools import partial
 import hashlib
 import hmac
 import importlib
@@ -16,6 +17,7 @@ import shutil
 import sys
 from typing import Any
 
+from core.data_api.context import KGI_QUERY_STAGE_FILE
 from core.data_api.models import MAX_RETURNED_ROWS, normalize_decimal, validate_query
 from core.data_api.providers import _coverage, _dataset
 from core.data_api.shioaji_worker import (
@@ -230,6 +232,7 @@ def _statement_check(facade: Any, query: dict[str, Any], dates: tuple[date, date
     for row in rows:
         totals[(row["date"], row["symbol"], row["currency"])] += Decimal(row["pnl"])
     statement: dict[tuple[str, str, str], Decimal] = defaultdict(Decimal)
+    statement_row_count = 0
     try:
         for raw in _records(facade.BalanceStatement("D", start.strftime("%Y%m%d"), end.strftime("%Y%m%d"))):
             symbol = _identifier(raw.get("Symbol"))
@@ -241,27 +244,48 @@ def _statement_check(facade: Any, query: dict[str, Any], dates: tuple[date, date
             currency = _currency(raw.get("CURRENCY"))
             amount = Decimal(_number(raw.get("NETPL")))
             statement[(day.isoformat(), symbol, currency)] += amount
+            statement_row_count += 1
     except Exception:
         return {"status": "statement_unavailable", "differences": []}
 
     differences = []
+    unmatched = []
     for key in sorted(totals.keys() | statement.keys()):
-        left, right = totals[key], statement[key]
-        if left != right:
-            day, symbol, currency = key
+        left, right = totals.get(key), statement.get(key)
+        day, symbol, currency = key
+        if left is None or right is None:
+            unmatched.append({
+                "date": day, "symbol": symbol, "currency": currency,
+                "pnl": format(left, "f") if left is not None else None,
+                "statement_pnl": format(right, "f") if right is not None else None,
+            })
+        elif left != right:
             differences.append({
                 "date": day, "symbol": symbol, "currency": currency,
                 "pnl": format(left, "f"), "statement_pnl": format(right, "f"),
                 "difference": format(left - right, "f"),
             })
+    if not rows:
+        status = "no_realizations"
+    elif not statement:
+        status = "statement_empty"
+    elif differences:
+        status = "differences_found"
+    elif unmatched:
+        status = "unmatched_groups"
+    else:
+        status = "totals_match"
     return {
-        "status": "differences_found" if differences else ("totals_match" if rows else "no_realizations"),
+        "status": status,
+        "statement_row_count": statement_row_count,
         "difference_count": len(differences),
         "differences": differences[:100],
+        "unmatched_group_count": len(unmatched),
+        "unmatched_groups": unmatched[:100],
     }
 
 
-def _fetch_realizations(facade: Any, query: dict[str, Any]) -> tuple:
+def _fetch_realizations(facade: Any, query: dict[str, Any], report_stage: Callable[[str], None]) -> tuple:
     dates = _local_day(query["start_ms"]), _local_day(query["end_ms"])
     start, end = dates
     source = _records(facade.RealizePL("D", start.strftime("%Y%m%d"), end.strftime("%Y%m%d")))
@@ -285,6 +309,7 @@ def _fetch_realizations(facade: Any, query: dict[str, Any]) -> tuple:
         rows = rows[-query["limit"]:]
     reconciliation = {"status": "partial_realizations", "differences": []}
     if not truncated and not rejected:
+        report_stage("reading_statement")
         reconciliation = _statement_check(facade, query, dates, rows)
     return rows, len(source), rejected, truncated, {
         "date_precision": "date", "daily_pnl": _money_by_day(rows),
@@ -387,7 +412,19 @@ def _fetch_candles(api: Any, query: dict[str, Any], captured_ms: int) -> tuple:
     }
 
 
-def handle_request(request: Any, *, sdk_module: Any = None) -> dict[str, Any]:
+def _write_query_stage(stage: str) -> None:
+    path = Path(KGI_QUERY_STAGE_FILE)
+    pending = path.with_suffix(".tmp")
+    try:
+        pending.write_text(stage, encoding="ascii")
+        pending.replace(path)
+    except OSError:
+        # Progress feedback must not prevent the read from completing.
+        pass
+
+
+def handle_request(request: Any, *, sdk_module: Any = None,
+                   report_stage: Callable[[str], None] = lambda _: None) -> dict[str, Any]:
     """Use fixed SDK reads and return only normalized, redacted data."""
     api = None
     try:
@@ -397,10 +434,12 @@ def handle_request(request: Any, *, sdk_module: Any = None) -> dict[str, Any]:
         if query.get("end_ms", captured_ms) > captured_ms + 60_000:
             raise ValueError("end_ms")
         sdk = sdk_module if sdk_module is not None else _load_sdk()
+        report_stage("signing_in")
         try:
             api = sdk.login(person_id, password, simulation=False)
         except Exception:
             raise _WorkerFailure("auth") from None
+        report_stage("discovering_accounts")
         descriptors, by_ref = _accounts(api, password)
         if not descriptors:
             raise _WorkerFailure("auth")
@@ -408,9 +447,11 @@ def handle_request(request: Any, *, sdk_module: Any = None) -> dict[str, Any]:
         summary: dict[str, Any] = {}
         reasons = ["broker_coverage_unverified"]
         if kind == "candles":
+            report_stage("reading_candles")
             rows, raw_count, rejected, truncated, summary = _fetch_candles(api, query, captured_ms)
             reasons.append("kgi_daily_closed_dates_only")
         else:
+            report_stage("selecting_account")
             selected, required = _select_account(query, descriptors, by_ref)
             if required:
                 rows, raw_count, rejected, truncated = [], 0, 0, False
@@ -418,11 +459,14 @@ def handle_request(request: Any, *, sdk_module: Any = None) -> dict[str, Any]:
             else:
                 facade = _account_facade(api, selected)
                 if kind in {"fills", "realizations"}:
-                    rows, raw_count, rejected, truncated, summary = _fetch_realizations(facade, query)
+                    report_stage("reading_realizations")
+                    rows, raw_count, rejected, truncated, summary = _fetch_realizations(facade, query, report_stage)
                 elif kind == "executions":
+                    report_stage("reading_executions")
                     rows, raw_count, rejected, truncated, summary = _fetch_executions(facade)
                     reasons.append("kgi_execution_session_scope")
                 else:
+                    report_stage("reading_inventory")
                     rows, raw_count, rejected, truncated, summary = _fetch_inventory(facade, query)
                 summary["selected_account"] = next(
                     account["label"] for account in descriptors if by_ref[account["ref"]] == selected
@@ -464,4 +508,4 @@ def handle_request(request: Any, *, sdk_module: Any = None) -> dict[str, Any]:
 
 
 if __name__ == "__main__":
-    raise SystemExit(worker_main(handler=handle_request, sdk_info=sdk_info))
+    raise SystemExit(worker_main(handler=partial(handle_request, report_stage=_write_query_stage), sdk_info=sdk_info))

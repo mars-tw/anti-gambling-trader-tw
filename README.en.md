@@ -97,6 +97,9 @@ exports do not. Broker/API paths explicitly connect to their external services.
 > checks. The generated historical runner never submits live orders; a live adapter can submit only
 > after you provide the keys, implement a live runner and explicitly unlock it.
 
+Taiwan equity paper projects can replay adjusted daily bars exported from the KGI SuperPy workspace.
+See the [KGI paper replay instructions](docs/kgi-superpy.md#在紙上專案回放同一份行情).
+
 **TL;DR** — An honest, open-source (MIT) trading-performance analyzer for
 Taiwan securities and derivatives, US stocks, crypto and forex. It uses expectancy, significance tests (t-test +
 centered bootstrap) and out-of-sample validation to tell whether your P&L is a

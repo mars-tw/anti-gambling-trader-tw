@@ -10,6 +10,20 @@
   const MAX_POLL_ATTEMPTS = 150;
   const MAX_VISIBLE_CANDLES = 400;
   const MAX_VISIBLE_ROWS = 500;
+  const DAY_MS = 86_400_000;
+  const TAIPEI_OFFSET_MS = 8 * 60 * 60 * 1000;
+  const KGI_REPORT_MAX_DAYS = 31;
+  const KGI_STAGE_LABELS = Object.freeze({
+    preparing: "正在準備凱基 SDK。",
+    signing_in: "正在向凱基驗證登入，等待券商回覆。",
+    discovering_accounts: "凱基已回應，正在確認可查詢的證券帳戶。",
+    selecting_account: "凱基登入已通過，正在設定本次查詢的帳戶。",
+    reading_realizations: "凱基登入已通過，正在讀取已實現損益。",
+    reading_statement: "正在讀取凱基對帳單，接下來會比對金額。",
+    reading_executions: "凱基登入已通過，正在讀取會話成交回報。",
+    reading_inventory: "凱基登入已通過，正在讀取持倉摘要。",
+    reading_candles: "凱基登入已通過，正在讀取歷史日 K。",
+  });
   const PROVIDER_LABELS = Object.freeze({
     pionex: "Pionex 現貨",
     binance: "Binance 現貨",
@@ -135,6 +149,7 @@
   let dataApiCapabilities = null;
   let credentialPanelAutoOpened = false;
   let selectedProvider = null;
+  let recentKgiJob = null;
 
   function setText(node, value) {
     if (node) node.textContent = value == null ? "" : String(value);
@@ -262,6 +277,55 @@
           || (id === "data-analyze" && analysisPending !== null);
       }
     });
+    updateResultActions();
+  }
+
+  function updateResultActions() {
+    byId("data-view-result").hidden = closed || requestInFlight || currentDataset?.provider !== "kgi";
+    byId("data-kgi-recent").hidden = closed || requestInFlight || !recentKgiJob
+      || Boolean(currentDataset && recentKgiJob.job_id === currentJobId);
+  }
+
+  function showResult() {
+    const result = byId("data-result");
+    if (!result.hidden) {
+      result.focus({ preventScroll: true });
+      result.scrollIntoView({ block: "start" });
+    }
+  }
+
+  async function restoreKgiResult() {
+    const last = recentKgiJob;
+    if (!last || closed || requestInFlight) return;
+    const generation = queryGeneration;
+    try {
+      const job = await ui.api(`/api/data-job/${last.job_id}`);
+      if (closed || generation !== queryGeneration || requestInFlight || recentKgiJob?.job_id !== last.job_id) return;
+      if (job.job_id !== last.job_id || job.provider !== "kgi" || job.status !== "completed" || job.result?.provider !== "kgi") {
+        setText(byId("data-job-status"), "這筆查詢結果已無法顯示，可能已由新的查詢取代。");
+        return;
+      }
+      const dataset = job.result;
+      byId("data-provider").value = "kgi";
+      byId("data-kind").value = job.kind;
+      byId("credential-profile").value = job.profile;
+      updateFormForProvider();
+      byId("data-symbol").value = dataset.symbol || "";
+      if (job.kind === "fills") {
+        const taipeiDay = (ms) => Number.isFinite(ms) ? new Date(ms + TAIPEI_OFFSET_MS).toISOString().slice(0, 10) : "";
+        byId("data-kgi-start").value = taipeiDay(dataset.requested?.start_ms);
+        byId("data-kgi-end").value = taipeiDay(dataset.requested?.end_ms);
+      }
+      currentJobId = job.job_id;
+      currentJobStatus = job.status;
+      renderDataset(dataset, job);
+      const matchingAccounts = (dataset.summary?.accounts || []).filter((account) => account.label === dataset.summary?.selected_account);
+      if (matchingAccounts.length === 1) byId("data-account-ref").value = matchingAccounts[0].ref;
+      showResult();
+    } catch (error) {
+      if (closed || generation !== queryGeneration || requestInFlight) return;
+      setText(byId("data-job-status"), "無法讀取本機的上一次查詢結果。");
+    }
   }
 
   function setAnalysisPending(pending) {
@@ -345,6 +409,10 @@
     dataApiCapabilities = dataApi && dataApi.capabilities && typeof dataApi.capabilities === "object"
       ? dataApi.capabilities : null;
     updateSDKHint();
+    const job = dataApi?.job;
+    recentKgiJob = job?.provider === "kgi" && job.status === "completed"
+      && typeof job.job_id === "string" && /^[a-f0-9]{32}$/.test(job.job_id) ? job : null;
+    updateResultActions();
   }
 
   function resetAccountChoices() {
@@ -370,6 +438,7 @@
     const isCandles = kind === "candles";
     const isAccount = kind === "account";
     const temporal = kind === "fills" || isCandles;
+    const isKgiHistory = isKgi && kind === "fills";
     const accountApplicable = (isShioaji || isKgi) && !isCandles;
     const credentialPanel = byId("data-credentials-panel");
     const credentialProvider = byId("credential-provider");
@@ -383,6 +452,7 @@
     credentialProvider.disabled = true;
     const executions = [...(kindSelect.options || [])].find((option) => option.value === "executions");
     if (executions) executions.hidden = executions.disabled = !isKgi;
+    setText(byId("data-kind-fills"), isKgi ? "凱基歷史損益／對帳" : "成交／已實現明細");
     const keyLabel = byId("credential-key-label");
     const secretLabel = byId("credential-secret-label");
     if (keyLabel) setText(keyLabel, isKgi ? "凱基登入身分證字號" : "API Key");
@@ -415,8 +485,10 @@
       market.disabled = !isShioaji;
       symbol.disabled = !temporal;
       interval.disabled = !isCandles || isKgi;
-      start.disabled = !temporal;
-      end.disabled = !temporal;
+      start.disabled = end.disabled = !temporal || isKgiHistory;
+      byId("data-start-field").hidden = byId("data-end-field").hidden = isKgi && start.disabled;
+      byId("data-kgi-start-field").hidden = byId("data-kgi-end-field").hidden = !isKgiHistory;
+      byId("data-kgi-start").disabled = byId("data-kgi-end").disabled = !isKgiHistory;
       limit.disabled = !temporal;
       account.disabled = !accountApplicable;
       if (!accountApplicable) account.value = "";
@@ -434,9 +506,11 @@
       setText(
         byId("data-query-hint"),
         isKgi
-          ? (kind === "fills"
-            ? "使用台北交易日期查詢已實現損益。標的留空可讀取所選帳戶的各標的明細。"
-            : (isCandles ? "查詢凱基還原日 K。行情權限依帳戶而異。" : "選取凱基證券帳戶後讀取；首次遇到多個帳戶時會列出選項。"))
+          ? (isKgiHistory
+            ? "單次最多查 31 個日曆日（含起訖日）。兩個日期留空時查最近 31 天，標的留空時查所選帳戶的所有標的。"
+            : (isCandles ? "查詢凱基還原日 K。行情權限依帳戶而異。"
+              : kind === "executions" ? "讀取券商在這次連線提供的成交回報。"
+              : "選取凱基證券帳戶後讀取；首次遇到多個帳戶時會列出選項。"))
           : isAccount
           ? "帳戶摘要只列原始幣別餘額或持倉單位，不把現金與持倉猜成總淨值。"
           : (isShioaji
@@ -449,12 +523,24 @@
     updateSDKHint();
   }
 
-  function epochFromInput(id) {
+  function epochFromInput(id, taipeiDate = false) {
     const value = byId(id).value;
     if (!value) return null;
-    const timestamp = new Date(value).getTime();
+    const timestamp = Date.parse(taipeiDate ? value + "T00:00:00+08:00" : value);
     if (!Number.isFinite(timestamp)) throw new Error("開始或結束時間格式不正確。");
     return Math.trunc(timestamp);
+  }
+
+  function validateKgiReportDates(start, end) {
+    const today = Math.floor((Date.now() + TAIPEI_OFFSET_MS) / DAY_MS) * DAY_MS - TAIPEI_OFFSET_MS;
+    const lastDay = end ?? today;
+    if (lastDay > today || (start !== null && start > today)) throw new Error("凱基帳務日期不能晚於台北今天。");
+    if (start === null) return;
+    if (start > lastDay) throw new Error("起始日必須早於或等於結束日。");
+    const days = (lastDay - start) / DAY_MS + 1;
+    if (days > KGI_REPORT_MAX_DAYS) {
+      throw new Error(`這次選了 ${days} 天。凱基歷史損益／對帳單次最多查 ${KGI_REPORT_MAX_DAYS} 天（含起訖日）。請縮短日期區間。`);
+    }
   }
 
   function buildRequest() {
@@ -464,10 +550,12 @@
     const query = { market: byId("data-market").value };
     if (kind === "fills" || kind === "candles") {
       const symbol = String(byId("data-symbol").value || "").trim().toUpperCase();
-      if (!symbol && (provider !== "kgi" || kind !== "fills")) throw new Error("請填標的代號。");
+      const isKgiHistory = provider === "kgi" && kind === "fills";
+      if (!symbol && !isKgiHistory) throw new Error("請填標的代號。");
       if (symbol) query.symbol = symbol;
-      const startMs = epochFromInput("data-start");
-      const endMs = epochFromInput("data-end");
+      const startMs = isKgiHistory ? epochFromInput("data-kgi-start", true) : epochFromInput("data-start");
+      const endMs = isKgiHistory ? epochFromInput("data-kgi-end", true) : epochFromInput("data-end");
+      if (isKgiHistory) validateKgiReportDates(startMs, endMs);
       if (startMs !== null) query.start_ms = startMs;
       if (endMs !== null) query.end_ms = endMs;
       const limit = Number(byId("data-limit").value);
@@ -866,14 +954,24 @@
     const summary = dataset.summary || {};
     const reconciliation = summary.reconciliation || {};
     const daily = Array.isArray(summary.daily_pnl) ? summary.daily_pnl : [];
+    const statementRows = reconciliation.statement_row_count;
+    const unmatchedGroups = reconciliation.unmatched_group_count || 0;
     const statusLabels = {
       totals_match: "對帳單與已實現損益的可比金額一致。回傳涵蓋度與逐筆配對仍待確認。",
       differences_found: "對帳差額共 " + formatCount(reconciliation.difference_count) + " 組，最多列出 100 組。",
-      no_realizations: "券商回傳空表。",
-      statement_unavailable: "對帳單未取得可比較結果。",
+      no_realizations: statementRows > 0
+        ? `已實現損益沒有回傳明細。對帳單有 ${formatCount(statementRows)} 筆，請見下方。`
+        : "這個條件下兩份報表都沒有回傳明細。可再確認帳戶、日期與標的。",
+      statement_empty: "已實現損益有回傳明細。對帳單沒有回傳這個條件的明細。",
+      unmatched_groups: "兩份報表的資料組別有落差。",
+      statement_unavailable: "對帳單讀取失敗或內容無法核對。",
       partial_realizations: "本次明細有截斷或無法辨識的資料列，暫不比較總額。",
     };
-    setText(byId("data-kgi-pnl-note"), statusLabels[reconciliation.status] || "選擇帳戶後可查看損益和差額。");
+    const unmatchedNote = unmatchedGroups
+      ? ` 有 ${formatCount(unmatchedGroups)} 組只出現在一份報表，缺列以「—」顯示，最多列出 100 組。`
+      : "";
+    setText(byId("data-kgi-pnl-note"),
+      (statusLabels[reconciliation.status] || "選擇帳戶後可查看損益和差額。") + unmatchedNote);
     const currencyGroups = new Map();
     daily.forEach((row) => {
       if (!currencyGroups.has(row.currency)) currencyGroups.set(row.currency, []);
@@ -899,6 +997,7 @@
       appendSummaryTable(groups, currency + " 每日與累積損益（已回傳資料）", rows, dataset.timezone);
     });
     appendSummaryTable(groups, "對帳差額（日期、標的與幣別）", reconciliation.differences, dataset.timezone);
+    appendSummaryTable(groups, "僅單一報表回傳的金額（日期、標的與幣別）", reconciliation.unmatched_groups, dataset.timezone);
   }
 
   function renderDataset(dataset, job) {
@@ -913,6 +1012,7 @@
     renderAccount(dataset);
     renderKgiPnl(dataset);
     const isKgi = dataset.provider === "kgi";
+    byId("data-kgi-replay-hint").hidden = !isKgi || dataset.kind !== "candles" || !dataset.rows?.length;
     const analyzable = dataset.kind === "fills" || dataset.kind === "realizations";
     byId("data-analysis-card").hidden = !analyzable;
     byId("crypto-analysis-confirmations").hidden = isKgi || dataset.provider === "shioaji";
@@ -923,9 +1023,21 @@
       : (analyzable ? "尚未建立已平倉交易；原始表格與下載仍可使用。" : ""));
     const privateRead = isKgi || dataset.provider === "shioaji" || dataset.kind !== "candles";
     const chooseAccount = isKgi && dataset.coverage?.reasons?.includes("account_selection_required");
+    if (isKgi && job.authentication_verified) {
+      setText(byId("credential-status"), "最近一次查詢已通過凱基登入。下一次讀取會重新連線。");
+    }
+    const reconciliation = dataset.summary?.reconciliation;
+    const rowCount = formatCount(dataset.rows?.length || 0);
+    const statementCount = reconciliation?.statement_row_count;
+    const statementStatus = Number.isInteger(statementCount) ? `，對帳單 ${formatCount(statementCount)} 筆` : "";
+    const diffCount = reconciliation?.difference_count || 0;
+    const differences = diffCount > 0 ? `，有 ${formatCount(diffCount)} 組損益差額` : "";
     setText(
       byId("data-job-status"),
-      chooseAccount ? "請從「證券或期貨帳戶」選取帳戶，再按讀取資料。"
+      chooseAccount ? "凱基登入已通過。請選證券帳戶，再按讀取資料。"
+        : isKgi && dataset.kind === "realizations"
+        ? `查詢完成。已實現損益 ${rowCount} 筆${statementStatus}${differences}。`
+        : isKgi ? `查詢完成。券商回傳 ${rowCount} 筆。`
         : privateRead && job.authentication_verified
         ? "讀取可用；只證明這次唯讀查詢成功，不證明帳戶已授予所有唯讀權限。"
         : "公開資料讀取完成；未使用私有憑證驗證。"
@@ -986,6 +1098,7 @@
 
     setJobBusy(false);
     if (status === "completed" && job.result) {
+      if (job.provider === "kgi") recentKgiJob = job;
       renderDataset(job.result, job);
       return;
     }
@@ -996,6 +1109,9 @@
     const message = job && job.error && job.error.message
       ? job.error.message
       : "唯讀資料工作失敗；沒有採用部分結果。";
+    if (owner.request.provider === "kgi" && job?.error?.code === "auth") {
+      setText(byId("credential-status"), "凱基登入或帳戶驗證未通過。請確認登入資料與 API 權限。");
+    }
     setText(byId("data-job-status"), message);
     ui.showError(message);
   }
@@ -1023,11 +1139,18 @@
           const pages = Number(progress.pages) || 0;
           const records = Number(progress.records) || 0;
           const progressNode = byId("data-progress");
-          if (progressNode) {
-            progressNode.hidden = false;
-            progressNode.value = Math.min(95, Math.max(2, pages * 5));
+          if (owner.request.provider === "kgi") {
+            if (progressNode) progressNode.removeAttribute("value");
+            setText(byId("data-job-status"), job.status === "cancel_requested"
+              ? "正在取消凱基查詢。"
+              : (KGI_STAGE_LABELS[progress.stage] || "正在等待凱基登入與查詢回覆。"));
+            if (job.authentication_verified) {
+              setText(byId("credential-status"), "凱基登入已通過，正在處理這次查詢。");
+            }
+          } else {
+            if (progressNode) progressNode.value = Math.min(95, Math.max(2, pages * 5));
+            setText(byId("data-job-status"), `已讀取 ${formatCount(pages)} 頁、${formatCount(records)} 列；仍可查看其他唯讀狀態。`);
           }
-          setText(byId("data-job-status"), `已讀取 ${formatCount(pages)} 頁、${formatCount(records)} 列；仍可查看其他唯讀狀態。`);
         }
         if (isPendingJobStatus(job.status)) {
           pollOwnedSync(owner);
@@ -1052,7 +1175,7 @@
     try {
       request = buildRequest();
     } catch (error) {
-      if (!automatic) ui.showError(error.message);
+      if (!automatic) setText(byId("data-job-status"), error.message);
       return;
     }
     const immutableRequest = Object.freeze({
@@ -1080,8 +1203,14 @@
     currentJobStatus = "running";
     setJobBusy(true);
     byId("data-progress").hidden = false;
-    byId("data-progress").value = 2;
-    setText(byId("data-job-status"), automatic ? "正在刷新公開 K 線……" : "正在建立唯讀資料工作……");
+    if (request.provider === "kgi") {
+      byId("data-progress").removeAttribute("value");
+      setText(byId("data-job-status"), KGI_STAGE_LABELS.preparing);
+      setText(byId("credential-status"), "正在驗證本次凱基登入。");
+    } else {
+      byId("data-progress").value = 2;
+      setText(byId("data-job-status"), automatic ? "正在刷新公開 K 線……" : "正在建立唯讀資料工作……");
+    }
     try {
       const job = await ui.post("/api/data-sync", immutableRequest);
       owner.jobId = job && job.job_id ? job.job_id : null;
@@ -1274,6 +1403,18 @@
       invalidateForInput("資料種類已變更；舊資料集與分析已失效。");
       updateFormForProvider();
     });
+    byId("data-kgi-history").addEventListener("click", () => {
+      const provider = byId("data-provider");
+      const kind = byId("data-kind");
+      if (provider.value !== "kgi" || kind.value !== "fills") {
+        invalidateForInput("資料種類已變更；舊資料集與分析已失效。");
+        provider.value = "kgi";
+        kind.value = "fills";
+        byId("data-symbol").value = "";
+        updateFormForProvider();
+      }
+      byId("data-kgi-start").focus();
+    });
     syncForm.addEventListener("submit", (event) => { event.preventDefault(); startSync(false); });
     byId("data-cancel").addEventListener("click", async () => {
       const owner = activeSync;
@@ -1284,6 +1425,8 @@
       cancelOwnedSync(owner);
     });
     byId("data-export-json").addEventListener("click", () => exportDataset("json"));
+    byId("data-kgi-recent").addEventListener("click", restoreKgiResult);
+    byId("data-view-result").addEventListener("click", showResult);
     byId("data-export-csv").addEventListener("click", () => exportDataset("csv"));
     byId("data-analyze").addEventListener("click", analyzeClosed);
     ["data-opening-zero", "data-transfers-reconciled", "data-pnl-basis", "data-total-costs"].forEach((id) => {
@@ -1314,6 +1457,7 @@
       byId("credential-key").value = "";
       byId("credential-secret").value = "";
       currentDataset = null;
+      recentKgiJob = null;
       currentJobId = null;
       currentJobStatus = null;
       currentQuery = null;

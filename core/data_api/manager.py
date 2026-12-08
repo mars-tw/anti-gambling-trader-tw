@@ -431,6 +431,9 @@ class DataManager:
             validated_query = validate_query(provider_name, kind_name, dict(query))
         except DataAPIError:
             raise
+        except ValueError as error:
+            code = "kgi_report_range" if error.args == ("invalid_kgi_report_range",) else "invalid_response"
+            raise DataAPIError(code, status=400) from None
         except Exception:
             raise DataAPIError("invalid_response", status=400) from None
         if not isinstance(validated_query, dict):
@@ -459,6 +462,8 @@ class DataManager:
                 "error": None,
                 "cancel": cancel,
             }
+            if provider_name == "kgi":
+                job["progress"]["stage"] = "preparing"
             self._job = job
             worker = threading.Thread(
                 target=self._run,
@@ -509,16 +514,26 @@ class DataManager:
                     and job.get("job_id") == job_id
                     and job.get("revision") == revision
                 ):
-                    job["progress"] = {
+                    job["progress"].update({
                         "pages": max(0, int(pages)),
                         "records": max(0, int(records)),
-                    }
+                    })
+
+        def stage(value: str) -> None:
+            with self._lock:
+                job = self._job
+                if job is None or job["job_id"] != job_id or job["revision"] != revision or cancel.is_set():
+                    return
+                job["progress"]["stage"] = value
+                if value not in {"signing_in", "discovering_accounts"}:
+                    job["authentication_verified"] = True
 
         try:
             context = SyncContext(
                 cancel_event=cancel,
                 deadline_seconds=45,
                 progress=progress,
+                stage=stage if provider == "kgi" else None,
             )
             client = self._client_factory(
                 provider,

@@ -231,6 +231,8 @@
           <div>
             <h2>API 資料</h2>
             <p>讀取公開加密 K 線，或使用本機憑證查詢券商行情、交易與帳務資料。</p>
+            <button id="data-kgi-history" class="quiet-button" type="button" aria-controls="data-sync-form">查凱基歷史損益／對帳</button>
+            <button id="data-kgi-recent" class="quiet-button" type="button" aria-controls="data-result" hidden>查看最近一次凱基查詢</button>
           </div>
           <p class="margin-note">這裡只有讀取與研究。連線成功只代表該次讀取可用，不證明帳戶權限完整，更不會送單。</p>
         </div>
@@ -256,7 +258,7 @@
                 <label>資料種類
                   <select id="data-kind" name="kind">
                     <option value="candles">K 線</option>
-                    <option value="fills">成交／已實現明細</option>
+                    <option id="data-kind-fills" value="fills">成交／已實現明細</option>
                     <option value="executions" hidden disabled>凱基會話成交回報</option>
                     <option value="account">唯讀帳戶摘要</option>
                   </select>
@@ -282,11 +284,17 @@
                 <label>筆數上限
                   <input id="data-limit" name="limit" type="number" min="1" max="5000" step="1" value="500" required>
                 </label>
-                  <label>開始時間（選填，電腦本機時間／實際時區）
+                <label id="data-start-field">開始時間（選填，電腦本機時間／實際時區）
                   <input id="data-start" name="start_ms" type="datetime-local">
                 </label>
-                  <label>結束時間（選填，電腦本機時間／實際時區）
+                <label id="data-end-field">結束時間（選填，電腦本機時間／實際時區）
                   <input id="data-end" name="end_ms" type="datetime-local">
+                </label>
+                <label id="data-kgi-start-field" hidden>起始日（台北，選填）
+                  <input id="data-kgi-start" type="date" aria-describedby="data-query-hint" disabled>
+                </label>
+                <label id="data-kgi-end-field" hidden>結束日（台北，選填）
+                  <input id="data-kgi-end" type="date" aria-describedby="data-query-hint" disabled>
                 </label>
                 <label class="wide-field">證券或期貨帳戶（由查詢結果帶入）
                   <select id="data-account-ref" name="account_ref"><option value="">只有一個符合帳戶時自動選擇</option></select>
@@ -297,6 +305,7 @@
               <div class="api-action-row">
                 <button id="data-sync" class="primary-button" type="submit">讀取資料</button>
                 <button id="data-cancel" class="quiet-button" type="button" hidden>取消讀取</button>
+                <button id="data-view-result" class="quiet-button" type="button" aria-controls="data-result" hidden>查看查詢結果</button>
                 <progress id="data-progress" max="100" value="0" hidden aria-label="API 資料讀取進度"></progress>
               </div>
               <p id="data-job-status" class="api-inline-status" role="status" aria-live="polite">尚未讀取。</p>
@@ -338,7 +347,7 @@
           </details>
         </div>
 
-        <section id="data-result" class="api-result" aria-labelledby="data-result-title" hidden>
+        <section id="data-result" class="api-result" aria-labelledby="data-result-title" tabindex="-1" hidden>
           <div class="api-result-heading">
             <div><p class="label">本次資料集</p><h3 id="data-result-title">唯讀資料集</h3></div>
             <span id="data-completion" class="status-pill"></span>
@@ -359,7 +368,7 @@
           </article>
 
           <article id="data-kgi-pnl-card" class="api-account-card" hidden>
-            <div class="chart-title"><h4>券商回報的已實現損益</h4></div>
+            <div class="chart-title"><h4>凱基歷史損益／對帳</h4></div>
             <p id="data-kgi-pnl-note" class="field-hint"></p>
             <div id="data-kgi-pnl-groups" class="api-account-groups"></div>
           </article>
@@ -368,6 +377,7 @@
             <div class="ledger-toolbar">
               <div><p class="label">原始資料</p><h4>原始標準化資料</h4></div>
               <div class="button-row"><button id="data-export-json" class="quiet-button" type="button">下載 JSON</button><button id="data-export-csv" class="quiet-button" type="button">下載完整 CSV</button></div>
+              <p id="data-kgi-replay-hint" class="field-hint" hidden>要在台股紙上專案回放這份日 K，下載 JSON 後執行 <code>python main.py --kgi-history 檔案.json</code>。</p>
             </div>
             <p id="data-table-note" class="field-hint"></p>
             <label id="data-kgi-class-field" hidden>明細交易類別
