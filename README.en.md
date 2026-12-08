@@ -26,10 +26,11 @@ pip install -e ".[desktop,excel]"
 anti-gambling-trader ui --mode desktop
 ```
 
-To read Shioaji Taiwan stock/futures data from a source installation, install the pinned SDK extra:
+For brokerage data in a source installation, install the optional SDK for the provider:
 
 ```bash
 pip install -e ".[data-api]"  # shioaji==1.7.7; public Pionex/Binance candles need no SDK or key
+pip install -e ".[kgi]"       # KGI SuperPy Taiwan equity research in a Python installation
 ```
 
 If the desktop renderer is unavailable, use `--mode browser`. Both modes bind only to

@@ -43,6 +43,8 @@ from core.data_api.providers import (
 PROTOCOL = "agt-data-worker-v1"
 _MAX_REQUEST_BYTES = 128 * 1024
 _SAFE_MESSAGES = {
+    "sdk_unavailable": "凱基 SDK 不可用",
+    "kgi_query_failed": "凱基查詢未取得有效回覆",
     "auth": "認證失敗",
     "rate_limit": "請求過於頻繁",
     "timeout": "連線逾時",
@@ -169,7 +171,7 @@ def _sdk_info(sdk_module: Any = None) -> dict[str, Any]:
     }
 
 
-def _validate_request(request: Any) -> tuple[str, dict[str, Any], int, str, str]:
+def _validate_request_envelope(request: Any) -> tuple[int, str, str]:
     if not isinstance(request, Mapping) or request.get("protocol") != PROTOCOL:
         raise _WorkerFailure("invalid_response")
     if request.get("action") != "fetch":
@@ -181,7 +183,27 @@ def _validate_request(request: Any) -> tuple[str, dict[str, Any], int, str, str]
         raise _WorkerFailure("invalid_response")
     if capabilities.get("allow_orders") is not False:
         raise _WorkerFailure("invalid_response")
-    if capabilities.get("allow_ca") is not False:
+    try:
+        captured_ms = _strict_int(request.get("captured_at_ms"), minimum=0)
+    except ValueError:
+        raise _WorkerFailure("invalid_response") from None
+    credentials = request.get("credentials")
+    if not isinstance(credentials, Mapping):
+        raise _WorkerFailure("auth")
+    api_key = credentials.get("api_key")
+    api_secret = credentials.get("api_secret")
+    if not isinstance(api_key, str) or not isinstance(api_secret, str):
+        raise _WorkerFailure("auth")
+    if not api_key or not api_secret or len(api_key) > 512 or len(api_secret) > 512:
+        raise _WorkerFailure("auth")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in api_key + api_secret):
+        raise _WorkerFailure("auth")
+    return captured_ms, api_key, api_secret
+
+
+def _validate_request(request: Any) -> tuple[str, dict[str, Any], int, str, str]:
+    captured_ms, api_key, api_secret = _validate_request_envelope(request)
+    if request["request_capabilities"].get("allow_ca") is not False:
         raise _WorkerFailure("invalid_response")
     kind = request.get("kind")
     if kind not in _QUERY_KEYS_BY_KIND:
@@ -203,10 +225,6 @@ def _validate_request(request: Any) -> tuple[str, dict[str, Any], int, str, str]
         raise _WorkerFailure("invalid_response")
     # The capture boundary is always strict: it bounds every period check and
     # every "is this bar closed yet" decision.
-    try:
-        captured_ms = _strict_int(request.get("captured_at_ms"), minimum=0)
-    except ValueError:
-        raise _WorkerFailure("invalid_response") from None
     if kind in _TEMPORAL_KINDS:
         try:
             start_ms = _strict_int(validated.get("start_ms"), minimum=0)
@@ -230,17 +248,6 @@ def _validate_request(request: Any) -> tuple[str, dict[str, Any], int, str, str]
         not isinstance(account_ref, str) or not account_ref or len(account_ref) > 80
     ):
         raise _WorkerFailure("invalid_response")
-    credentials = request.get("credentials")
-    if not isinstance(credentials, Mapping):
-        raise _WorkerFailure("auth")
-    api_key = credentials.get("api_key")
-    api_secret = credentials.get("api_secret")
-    if not isinstance(api_key, str) or not isinstance(api_secret, str):
-        raise _WorkerFailure("auth")
-    if not api_key or not api_secret or len(api_key) > 512 or len(api_secret) > 512:
-        raise _WorkerFailure("auth")
-    if any(ord(ch) < 32 or ord(ch) == 127 for ch in api_key + api_secret):
-        raise _WorkerFailure("auth")
     return str(kind), validated, captured_ms, api_key, api_secret
 
 
@@ -1739,7 +1746,7 @@ def _emit(payload: bytes, output_target: tuple[str, int] | None) -> bool:
     return True
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, *, handler=handle_request, sdk_info=_sdk_info) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     output_target = _duplicate_stdout()
     if output_target is None:
@@ -1758,7 +1765,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args == ["--sdk-info"]:
             try:
-                frame = _ok(_sdk_info())
+                frame = _ok(sdk_info())
             except _WorkerFailure as exc:
                 frame = _error(exc.code)
             except Exception:
@@ -1767,7 +1774,7 @@ def main(argv: list[str] | None = None) -> int:
             frame = _error("invalid_response")
         else:
             try:
-                frame = handle_request(_read_stdin())
+                frame = handler(_read_stdin())
             except _WorkerFailure as exc:
                 frame = _error(exc.code)
             except Exception:

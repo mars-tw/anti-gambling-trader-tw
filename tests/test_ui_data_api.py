@@ -114,7 +114,7 @@ def test_loopback_api_enforces_host_origin_token_and_schema_without_network() ->
 
         status, body = request("GET", "/api/state")
         assert status == 200
-        assert json.loads(body)["data_api"]["providers"] == ["pionex", "binance", "shioaji"]
+        assert json.loads(body)["data_api"]["providers"] == ["pionex", "binance", "shioaji", "kgi"]
         status, _ = request("POST", "/api/data-sync", {"provider": "binance", "kind": "candles", "query": {}})
         assert status in {400, 422}
         status, _ = request("POST", "/api/data-sync", {}, origin="http://evil.invalid")

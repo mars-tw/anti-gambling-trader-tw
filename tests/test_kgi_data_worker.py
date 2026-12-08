@@ -1,0 +1,266 @@
+"""KGI contracts exercised with synthetic SDK rows and no broker connection."""
+
+from datetime import datetime, timezone
+import json
+from pathlib import PurePosixPath
+import subprocess
+import sys
+import time
+
+import pytest
+
+from core.data_api.kgi_worker import DAILY_TABLE, _stage_sdk, handle_request
+from core.data_api.manager import DataManager
+from core.data_api.models import validate_query
+from core.data_api.normalization import normalize_closed_dataset
+from core.data_api.shioaji import KGIDataClient
+from core.data_api.transport import DataAPIError
+
+PERSON = "fixture-person"
+PASSWORD = "fixture-secret-012345"
+ACCOUNT = "1265432"
+BRANCH = "9280"
+CAPTURED = int(datetime(2026, 6, 10, tzinfo=timezone.utc).timestamp() * 1000)
+START = int(datetime(2026, 6, 7, 16, tzinfo=timezone.utc).timestamp() * 1000)
+END = int(datetime(2026, 6, 9, 15, 59, tzinfo=timezone.utc).timestamp() * 1000)
+
+
+class Frame(list):
+    def to_dict(self, *, orient):
+        assert orient == "records"
+        return list(self)
+
+
+def report_row(date="20260608", pnl="200", *, symbol="0050", currency="TWD"):
+    return dict(Symbol=symbol, CURRENCY=currency, TradeDate=date, ordClass="W", BS="W",
+                QTY="3000", PRICE="0", COST="100000", FEE="120", TAX="80",
+                NETPL=pnl, SFPNL="999", NETAMT="100200",
+                Account=ACCOUNT, person_id=PERSON, password=PASSWORD)
+
+
+class Broker:
+    def __init__(self):
+        self.calls = []
+        self.accounts = [{"account": ACCOUNT, "broker_id": BRANCH, "account_flag": "證券"}]
+        self.Account = self
+        self.Data = self
+        self.realized = Frame([report_row(), report_row("20260609", "-100", currency="USD")])
+        self.statement = Frame([report_row(pnl="180"), report_row("2026/06/09", "-100", currency="USD")])
+        self.account_readback = self.accounts[0]
+
+    def login(self, person_id, password, *, simulation):
+        assert (person_id, password, simulation) == (PERSON, PASSWORD, False)
+        self.calls.append("login")
+        return self
+
+    def show_account(self):
+        return self.accounts
+
+    def set_Account(self, account):
+        self.calls.append(("set", account))
+
+    def login_info(self):
+        return {"證券": self.account_readback}
+
+    def RealizePL(self, mode, start, end):
+        self.calls.append(("realized", mode, start, end))
+        return self.realized
+
+    def BalanceStatement(self, mode, start, end):
+        self.calls.append(("statement", mode, start, end))
+        return self.statement
+
+    def InventorySum(self, unit):
+        self.calls.append(("inventory", unit))
+        return Frame([dict(Symbol="0050", CURRENCY="TWD", NETQTY0="1000", NETQTY9="75", Account=ACCOUNT)])
+
+    def ExecReport(self):
+        self.calls.append("executions")
+        return Frame([dict(TradeDate="20260608", ReportTimeN="091103123456", StockID="0050", Side="B",
+                           MarketNoN="00001238", OrderNo="V123", OrdLot="4",
+                           Price="37.1", DealQty="19", Account=ACCOUNT)])
+
+    def get(self, table, symbol):
+        self.calls.append(("data", table, symbol))
+        return Frame([{"日期": day, "股票代號": "0050", "開盤價": "35", "最高價": "38",
+                       "最低價": "34", "收盤價": "37", "成交量": "101.35"}
+                      for day in ("2026-06-08", "2026-06-09", "2026-06-10")])
+
+    def logout(self):
+        self.calls.append("logout")
+
+
+def request(kind="fills", **query):
+    base = {"market": "stock"}
+    if kind in {"fills", "candles"}:
+        base.update(start_ms=START, end_ms=END, limit=500)
+    return {
+        "protocol": "agt-data-worker-v1", "action": "fetch", "kind": kind,
+        "captured_at_ms": CAPTURED,
+        "request_capabilities": {"read_only": True, "allow_orders": False},
+        "credentials": {"api_key": PERSON, "api_secret": PASSWORD},
+        "query": {**base, **query},
+    }
+
+
+def test_kgi_report_retains_currency_and_broker_grain_with_reconciliation():
+    sdk = Broker()
+    response = handle_request(request(), sdk_module=sdk)
+    assert response["ok"] is True
+    dataset = response["result"]
+    assert dataset["kind"] == "realizations" and dataset["symbol"] == ""
+    assert dataset["rows"][0]["pnl"] == "200"  # No fee subtraction.
+    assert dataset["rows"][0]["cost"] == "100000"
+    assert dataset["rows"][0]["row_grain"] == "day_trade_summary"
+    assert dataset["rows"][0]["symbol"] == "0050"
+    assert dataset["summary"]["daily_pnl"] == [
+        {"date": "2026-06-08", "currency": "TWD", "pnl": "200", "cumulative_pnl": "200"},
+        {"date": "2026-06-09", "currency": "USD", "pnl": "-100", "cumulative_pnl": "-100"},
+    ]
+    check = dataset["summary"]["reconciliation"]
+    assert check["status"] == "differences_found"
+    assert check["differences"][0]["difference"] == "20"
+    assert not dataset["coverage"]["complete"]
+    analytic = normalize_closed_dataset(dataset, pnl_basis="net", total_costs_confirmed=True)
+    assert analytic["reason"] == "historical_close_pairing_unverified" and not analytic["available"]
+    assert sdk.calls == ["login", ("set", ACCOUNT), ("realized", "D", "20260608", "20260609"),
+                         ("statement", "D", "20260608", "20260609"), "logout"]
+    for sensitive in (PERSON, PASSWORD, ACCOUNT):
+        assert sensitive not in json.dumps(dataset)
+
+
+def test_kgi_empty_failure_and_partial_results_differ():
+    sdk = Broker()
+    sdk.realized = Frame()
+    sdk.statement = Frame()
+    assert handle_request(request(), sdk_module=sdk)["result"]["summary"]["reconciliation"]["status"] == "no_realizations"
+    sdk.realized = None
+    assert handle_request(request(), sdk_module=sdk)["error"]["code"] == "kgi_query_failed"
+    sdk.realized = Frame([report_row(), report_row("20260609")])
+    out = handle_request(request(limit=1), sdk_module=sdk)["result"]
+    assert out["coverage"]["truncated"]
+    assert out["summary"]["reconciliation"]["status"] == "partial_realizations"
+
+
+def test_kgi_multi_account_requires_choice_and_checks_exact_account_readback():
+    sdk = Broker()
+    sdk.accounts.append({"account": "7612345", "broker_id": "9200", "account_flag": "證券"})
+    choose = handle_request(request(), sdk_module=sdk)["result"]
+    assert choose["coverage"]["reasons"] == ["account_selection_required"]
+    assert sdk.calls == ["login", "logout"]
+    ref = choose["summary"]["accounts"][1]["ref"]
+    wrong = handle_request(request(account_ref=ref), sdk_module=sdk)
+    assert wrong["error"]["code"] == "auth"
+    assert not any(isinstance(call, tuple) and call[0] == "realized" for call in sdk.calls)
+    sdk.account_readback = sdk.accounts[1]
+    assert handle_request(request(account_ref=ref), sdk_module=sdk)["ok"]
+    assert ("set", "7612345") in sdk.calls
+
+
+@pytest.mark.parametrize(("kind", "query"), [
+    ("account", {"market": "futures"}),
+    ("candles", {"symbol": "0050", "interval": "5m"}),
+    ("executions", {"start_ms": START}),
+    ("fills", {"url": "https://example.invalid"}),
+    ("place_order", {}),
+])
+def test_kgi_rejects_unadvertised_queries_before_login(kind, query):
+    sdk = Broker()
+    bad = request(kind, **query)
+    with pytest.raises(ValueError):
+        validate_query("kgi", kind, bad["query"])
+    assert not handle_request(bad, sdk_module=sdk)["ok"]
+    assert not sdk.calls
+
+
+def test_kgi_other_supported_paths_keep_source_units():
+    sdk = Broker()
+    positions = handle_request(request("account"), sdk_module=sdk)["result"]["rows"]
+    assert positions == [{"symbol": "0050", "currency": "TWD", "unit": "share",
+                          "cash_shares": "1000", "odd_lot_shares": "75"}]
+    fills = handle_request(request("executions"), sdk_module=sdk)["result"]["rows"]
+    assert fills[0]["execution_id"] == "00001238"
+    assert fills[0]["reported_quantity"] == "19"
+    assert "quantity" not in fills[0]
+    daily = handle_request(request("candles", symbol="0050", interval="1d"), sdk_module=sdk)["result"]
+    assert [row["date"] for row in daily["rows"]] == ["2026-06-08", "2026-06-09"]
+    assert daily["summary"]["price_basis"] == "adjusted"
+    assert daily["rows"][0]["volume"] == "101.35"
+    assert ("data", DAILY_TABLE, "0050") in sdk.calls
+
+
+def _popen_factory(sdk, commands):
+    def factory(command, **kwargs):
+        commands.append(command)
+        assert PERSON not in str(command) and PASSWORD not in str(command)
+        assert all(PASSWORD not in text for text in kwargs["env"].values())
+        class Worker:
+            def communicate(self, *, input=None, timeout=None):
+                frame = handle_request(json.loads(input), sdk_module=sdk)
+                return json.dumps(frame).encode(), b""
+        return Worker()
+    return factory
+
+
+def test_kgi_through_manager_owned_client_and_exports():
+    sdk = Broker()
+    commands = []
+
+    def factory(provider, *, transport, credentials):
+        assert provider == "kgi" and transport is None
+        return KGIDataClient(credentials=credentials, popen_factory=_popen_factory(sdk, commands))
+
+    manager = DataManager(client_factory=factory)
+    try:
+        with pytest.raises(DataAPIError):
+            manager.configure_credentials("kgi", api_key=PERSON, api_secret=PASSWORD, remember=True)
+        manager.configure_credentials("kgi", api_key=PERSON, api_secret=PASSWORD)
+        job = manager.start("kgi", "fills", request()["query"])
+        deadline = time.monotonic() + 8
+        state = manager.status(job["job_id"])
+        while state["status"] == "running" and time.monotonic() < deadline:
+            time.sleep(0.01)
+            state = manager.status(job["job_id"])
+        assert state["status"] == "completed", state
+        assert commands[0][-1] == "core.data_api.kgi_worker"
+        _, _, csv = manager.export(job["job_id"], "csv")
+        assert b"reconciliation_status" in csv and b"differences_found" in csv
+        _, _, body = manager.export(job["job_id"], "json")
+        assert json.loads(body)["summary"]["daily_pnl"][0]["pnl"] == "200"
+        assert PASSWORD.encode() not in body + csv
+        assert manager.analyze(job["job_id"])["reason"] == "historical_close_pairing_unverified"
+    finally:
+        manager.close()
+
+
+def test_kgi_worker_entry_sends_safe_protocol_frame_without_login():
+    result = subprocess.run(
+        [sys.executable, "-m", "core.data_api.kgi_worker", "--sdk-info"],
+        capture_output=True, timeout=15, check=False,
+    )
+    frame = json.loads(result.stdout)
+    assert frame["protocol"] == "agt-data-worker-v1"
+    if frame["ok"]:
+        assert frame["result"]["login_performed"] is False
+    else:
+        assert frame["error"]["code"] == "sdk_unavailable"
+
+
+def test_kgi_worker_stages_only_installed_distribution_files(tmp_path):
+    installed = tmp_path / "installed"
+    package = installed / "kgisuperpy"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text("# SDK fixture", encoding="utf-8")
+    (package / "existing-private.log").write_text("old fixture", encoding="utf-8")
+
+    class Distribution:
+        files = [PurePosixPath("kgisuperpy/__init__.py")]
+
+        @staticmethod
+        def locate_file(file):
+            return installed / file
+
+    stage = tmp_path / "worker-sdk"
+    _stage_sdk(Distribution(), stage)
+    assert (stage / "kgisuperpy" / "__init__.py").read_text(encoding="utf-8") == "# SDK fixture"
+    assert sorted(path.name for path in (stage / "kgisuperpy").iterdir()) == ["__init__.py"]

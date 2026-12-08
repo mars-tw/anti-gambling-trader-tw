@@ -230,7 +230,7 @@
         <div class="section-heading">
           <div>
             <h2>API 資料</h2>
-            <p>讀取 Pionex、Binance 現貨公開 K 線，或由你在本機設定唯讀憑證後讀取成交、帳戶與 Shioaji 資料。</p>
+            <p>讀取公開加密 K 線，或使用本機憑證查詢券商行情、交易與帳務資料。</p>
           </div>
           <p class="margin-note">這裡只有讀取與研究。連線成功只代表該次讀取可用，不證明帳戶權限完整，更不會送單。</p>
         </div>
@@ -250,12 +250,14 @@
                     <option value="pionex">Pionex 現貨</option>
                     <option value="binance" selected>Binance 現貨</option>
                     <option value="shioaji">Shioaji 台股／期貨</option>
+                    <option value="kgi">凱基 SuperPy 台股</option>
                   </select>
                 </label>
                 <label>資料種類
                   <select id="data-kind" name="kind">
                     <option value="candles">K 線</option>
                     <option value="fills">成交／已實現明細</option>
+                    <option value="executions" hidden disabled>凱基會話成交回報</option>
                     <option value="account">唯讀帳戶摘要</option>
                   </select>
                 </label>
@@ -286,7 +288,7 @@
                   <label>結束時間（選填，電腦本機時間／實際時區）
                   <input id="data-end" name="end_ms" type="datetime-local">
                 </label>
-                <label class="wide-field">Shioaji 帳戶（需要時由帳戶摘要帶入）
+                <label class="wide-field">證券或期貨帳戶（由查詢結果帶入）
                   <select id="data-account-ref" name="account_ref"><option value="">只有一個符合帳戶時自動選擇</option></select>
                 </label>
               </div>
@@ -303,7 +305,7 @@
           </form>
 
           <details id="data-credentials-panel" class="api-credential-card api-credential-panel">
-            <summary>私有資料或 Shioaji：設定本機唯讀憑證</summary>
+            <summary>設定本機查詢憑證</summary>
             <form id="data-credentials-form" class="ledger-form" autocomplete="off" novalidate>
               <fieldset>
                 <legend>本機唯讀憑證</legend>
@@ -313,15 +315,16 @@
                       <option value="pionex">Pionex 現貨</option>
                       <option value="binance">Binance 現貨</option>
                       <option value="shioaji">Shioaji 台股／期貨</option>
+                      <option value="kgi">凱基 SuperPy 台股</option>
                     </select>
                   </label>
                   <label>連線名稱（進階）
                     <input id="credential-profile" name="profile" value="default" pattern="[a-z0-9][a-z0-9_-]{0,31}" maxlength="32" autocomplete="off" required>
                   </label>
-                  <label>API Key
+                  <label><span id="credential-key-label">API Key</span>
                     <input id="credential-key" name="api_key" type="password" maxlength="512" autocomplete="off" spellcheck="false">
                   </label>
-                  <label>API Secret
+                  <label><span id="credential-secret-label">API Secret</span>
                     <input id="credential-secret" name="api_secret" type="password" maxlength="512" autocomplete="off" spellcheck="false">
                   </label>
                 </div>
@@ -355,12 +358,21 @@
             <div id="data-account-groups" class="api-account-groups"></div>
           </article>
 
+          <article id="data-kgi-pnl-card" class="api-account-card" hidden>
+            <div class="chart-title"><h4>券商回報的已實現損益</h4></div>
+            <p id="data-kgi-pnl-note" class="field-hint"></p>
+            <div id="data-kgi-pnl-groups" class="api-account-groups"></div>
+          </article>
+
           <article class="api-raw-card">
             <div class="ledger-toolbar">
               <div><p class="label">原始資料</p><h4>原始標準化資料</h4></div>
               <div class="button-row"><button id="data-export-json" class="quiet-button" type="button">下載 JSON</button><button id="data-export-csv" class="quiet-button" type="button">下載完整 CSV</button></div>
             </div>
             <p id="data-table-note" class="field-hint"></p>
+            <label id="data-kgi-class-field" hidden>明細交易類別
+              <select id="data-kgi-class-filter"><option value="">全部</option></select>
+            </label>
             <div class="table-scroll" tabindex="0" aria-label="API 原始資料表，可水平捲動"><table id="data-table"><thead id="data-table-head"></thead><tbody id="data-table-body"></tbody></table></div>
           </article>
 

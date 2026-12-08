@@ -14,6 +14,7 @@
     pionex: "Pionex 現貨",
     binance: "Binance 現貨",
     shioaji: "Shioaji 台股／期貨",
+    kgi: "凱基 SuperPy 台股",
   });
   const MARKET_LABELS = Object.freeze({
     spot: "現貨",
@@ -25,6 +26,7 @@
     fills: "成交明細",
     account: "帳戶摘要",
     realizations: "已實現明細",
+    executions: "會話成交回報",
   });
   const INTERVAL_LABELS = Object.freeze({
     "1m": "1 分鐘",
@@ -58,6 +60,25 @@
     date: "日期",
     time_precision: "時間精度",
     pnl: "已實現損益",
+    cumulative_pnl: "累積已實現損益",
+    statement_pnl: "對帳單損益",
+    difference: "差額（損益明細減對帳單）",
+    currency: "幣別",
+    trade_class: "券商交易類別",
+    row_grain: "資料粒度",
+    custom_pnl: "自設損益",
+    cost: "成本金額",
+    settlement_amount: "交割應收付",
+    cash_shares: "現股（股）",
+    odd_lot_shares: "零股（股）",
+    margin_shares: "融資（股）",
+    short_shares: "融券（股）",
+    lending_shares: "借券（股）",
+    reported_position_value: "券商回報持倉市值",
+    reported_position_pnl: "券商回報持倉損益",
+    execution_id: "市場成交序號",
+    order_lot: "委託別",
+    reported_quantity: "回報成交數量",
     fee: "手續費",
     tax: "交易稅",
     entry_price: "進場價",
@@ -89,6 +110,10 @@
     duplicate_conflict: "發現互相衝突的重複資料列",
     detail_cap: "明細讀取已達安全上限",
     provider_limit: "資料來源限制了這次讀取",
+    account_selection_required: "請選擇一個遮蔽帳戶，再按讀取資料。",
+    broker_coverage_unverified: "券商回傳結果可檢視，區間涵蓋度仍待確認。",
+    kgi_daily_closed_dates_only: "日 K 僅顯示查詢當日前的交易日。",
+    kgi_execution_session_scope: "成交回報限本次工作階段，沒有歷史區間查詢。",
   });
 
   const byId = (id) => document.getElementById(id);
@@ -265,6 +290,7 @@
     clearNode(byId("data-table-head"));
     clearNode(byId("data-table-body"));
     clearNode(byId("data-account-groups"));
+    clearNode(byId("data-kgi-pnl-groups"));
     setText(byId("data-analysis-status"), "");
     if (reason) setText(byId("data-job-status"), reason);
     setJobBusy(false);
@@ -285,6 +311,16 @@
     const hint = byId("data-sdk-hint");
     if (!hint) return;
     const provider = byId("data-provider").value;
+    if (provider === "kgi") {
+      const sdk = dataApiCapabilities && dataApiCapabilities.kgi_sdk;
+      hint.hidden = false;
+      setText(hint, sdk?.portable
+        ? "凱基 SDK 請在 Python 安裝版使用。"
+        : (sdk?.available
+          ? "已偵測到 kgisuperpy 2.1.4。查詢會登入凱基正式環境。"
+          : '請在啟動工作台的 Python 環境安裝選配套件：pip install -e ".[kgi]"'));
+      return;
+    }
     if (provider !== "shioaji") {
       hint.hidden = true;
       setText(hint, "");
@@ -311,9 +347,17 @@
     updateSDKHint();
   }
 
+  function resetAccountChoices() {
+    const account = byId("data-account-ref");
+    while (account.options.length > 1) account.remove(1);
+    account.value = "";
+  }
+
   function updateFormForProvider() {
     const provider = byId("data-provider").value;
-    const kind = byId("data-kind").value;
+    const kindSelect = byId("data-kind");
+    if (provider !== "kgi" && kindSelect.value === "executions") kindSelect.value = "fills";
+    const kind = kindSelect.value;
     const market = byId("data-market");
     const symbol = byId("data-symbol");
     const interval = byId("data-interval");
@@ -322,26 +366,40 @@
     const limit = byId("data-limit");
     const account = byId("data-account-ref");
     const isShioaji = provider === "shioaji";
+    const isKgi = provider === "kgi";
     const isCandles = kind === "candles";
     const isAccount = kind === "account";
-    const accountApplicable = isShioaji && (kind === "fills" || isAccount);
+    const temporal = kind === "fills" || isCandles;
+    const accountApplicable = (isShioaji || isKgi) && !isCandles;
     const credentialPanel = byId("data-credentials-panel");
     const credentialProvider = byId("credential-provider");
     if (selectedProvider !== null && selectedProvider !== provider) {
       byId("credential-key").value = "";
       byId("credential-secret").value = "";
-      if (account && account.options) {
-        while (account.options.length > 1) account.remove(1);
-      }
-      if (account) account.value = "";
+      resetAccountChoices();
     }
     selectedProvider = provider;
     credentialProvider.value = provider;
     credentialProvider.disabled = true;
+    const executions = [...(kindSelect.options || [])].find((option) => option.value === "executions");
+    if (executions) executions.hidden = executions.disabled = !isKgi;
+    const keyLabel = byId("credential-key-label");
+    const secretLabel = byId("credential-secret-label");
+    if (keyLabel) setText(keyLabel, isKgi ? "凱基登入身分證字號" : "API Key");
+    if (secretLabel) setText(secretLabel, isKgi ? "凱基登入密碼" : "API Secret");
+    for (const id of ["credential-remember", "credential-use-saved"]) {
+      const option = byId(id);
+      option.disabled = isKgi;
+      if (isKgi) option.checked = false;
+    }
 
     suppressInvalidation = true;
     try {
-      if (isShioaji) {
+      if (isKgi) {
+        market.value = "stock";
+        if (isCandles) interval.value = "1d";
+        if (!/^\d{4,6}[A-Za-z]?$/.test(symbol.value)) symbol.value = isCandles ? "2330" : "";
+      } else if (isShioaji) {
         if (market.value === "spot") market.value = "stock";
         if (!symbol.value || /[_-]/.test(symbol.value)) symbol.value = "2330";
       } else {
@@ -355,27 +413,31 @@
         }
       }
       market.disabled = !isShioaji;
-      symbol.disabled = isAccount;
-      interval.disabled = !isCandles;
-      start.disabled = isAccount;
-      end.disabled = isAccount;
-      limit.disabled = isAccount;
+      symbol.disabled = !temporal;
+      interval.disabled = !isCandles || isKgi;
+      start.disabled = !temporal;
+      end.disabled = !temporal;
+      limit.disabled = !temporal;
       account.disabled = !accountApplicable;
       if (!accountApplicable) account.value = "";
       limit.max = kind === "fills" ? "5000" : "2000";
       if (Number(limit.value) > Number(limit.max)) limit.value = limit.max;
       byId("crypto-analysis-confirmations").hidden = isShioaji;
       byId("shioaji-analysis-confirmations").hidden = !isShioaji;
-      if (credentialPanel && (isShioaji || !isCandles) && !credentialPanel.open) {
+      if (credentialPanel && (isShioaji || isKgi || !isCandles) && !credentialPanel.open) {
         credentialPanel.open = true;
         credentialPanelAutoOpened = true;
-      } else if (credentialPanel && !isShioaji && isCandles && credentialPanelAutoOpened) {
+      } else if (credentialPanel && !isShioaji && !isKgi && isCandles && credentialPanelAutoOpened) {
         credentialPanel.open = false;
         credentialPanelAutoOpened = false;
       }
       setText(
         byId("data-query-hint"),
-        isAccount
+        isKgi
+          ? (kind === "fills"
+            ? "使用台北交易日期查詢已實現損益。標的留空可讀取所選帳戶的各標的明細。"
+            : (isCandles ? "查詢凱基還原日 K。行情權限依帳戶而異。" : "選取凱基證券帳戶後讀取；首次遇到多個帳戶時會列出選項。"))
+          : isAccount
           ? "帳戶摘要只列原始幣別餘額或持倉單位，不把現金與持倉猜成總淨值。"
           : (isShioaji
             ? "Shioaji 需要 1.7.7 SDK 與本機唯讀憑證；多個符合帳戶時必須明確選擇。"
@@ -400,10 +462,10 @@
     const kind = byId("data-kind").value;
     const profile = String(byId("credential-profile").value || "default").trim().toLowerCase();
     const query = { market: byId("data-market").value };
-    if (kind !== "account") {
+    if (kind === "fills" || kind === "candles") {
       const symbol = String(byId("data-symbol").value || "").trim().toUpperCase();
-      if (!symbol) throw new Error("請填標的代號。");
-      query.symbol = symbol;
+      if (!symbol && (provider !== "kgi" || kind !== "fills")) throw new Error("請填標的代號。");
+      if (symbol) query.symbol = symbol;
       const startMs = epochFromInput("data-start");
       const endMs = epochFromInput("data-end");
       if (startMs !== null) query.start_ms = startMs;
@@ -414,7 +476,7 @@
       if (kind === "candles") query.interval = byId("data-interval").value;
     }
     const accountRef = byId("data-account-ref").value;
-    if (provider === "shioaji" && (kind === "fills" || kind === "account") && accountRef) {
+    if ((provider === "shioaji" || provider === "kgi") && kind !== "candles" && accountRef) {
       query.account_ref = accountRef;
     }
     return { provider, kind, profile, query };
@@ -462,6 +524,14 @@
     const coverage = dataset.coverage || {};
     const rows = Array.isArray(dataset.rows) ? dataset.rows : [];
     appendDefinition(list, "資料來源", providerLabel(dataset.provider));
+    if (dataset.provider === "kgi") {
+      appendDefinition(list, "環境", "凱基正式環境（唯讀查詢）");
+      const summary = dataset.summary || {};
+      if (summary.selected_account) appendDefinition(list, "查詢帳戶", summary.selected_account);
+      if (dataset.kind === "candles") {
+        appendDefinition(list, "價格與量", "還原日 K · 成交量沿用凱基資料口徑");
+      }
+    }
     appendDefinition(list, "範圍", `${marketLabel(dataset.market)} · ${dataset.symbol || "未指定標的"} · ${kindLabel(dataset.kind)}${requested.interval ? ` · ${intervalLabel(requested.interval)}` : ""}`);
     appendDefinition(list, "要求期間", `${formatTime(requested.start_ms, dataset.timezone)} ～ ${formatTime(requested.end_ms, dataset.timezone)}`);
     appendDefinition(list, "實際期間", `${formatTime(coverage.actual_start_ms, dataset.timezone)} ～ ${formatTime(coverage.actual_end_ms, dataset.timezone)}`);
@@ -656,11 +726,13 @@
     if (column === "cost_known" && typeof value === "boolean") return value ? "已提供" : "未提供";
     if (column === "side") {
       const side = String(value).toUpperCase();
-      if (side === "BUY") return "買入（BUY）";
-      if (side === "SELL") return "賣出（SELL）";
+      if (side === "BUY" || side === "B") return "買入（" + side + "）";
+      if (side === "SELL" || side === "S") return "賣出（" + side + "）";
     }
     if (column === "market") return marketLabel(value);
     if (column === "time_precision" && String(value) === "date") return "僅日期";
+    if (column === "row_grain" && value === "day_trade_summary") return "當沖彙總";
+    if (column === "row_grain" && value === "broker_report_row") return "券商損益列";
     if (typeof value === "object") return JSON.stringify(value);
     return String(value);
   }
@@ -670,12 +742,18 @@
     const body = byId("data-table-body");
     clearNode(head);
     clearNode(body);
-    const rows = Array.isArray(dataset.rows) ? dataset.rows : [];
+    const source = Array.isArray(dataset.rows) ? dataset.rows : [];
+    const filter = byId("data-kgi-class-filter");
+    const tradeClass = dataset.provider === "kgi" && dataset.kind === "realizations" && filter?.value;
+    const rows = tradeClass ? source.filter((row) => row.trade_class === tradeClass) : source;
     const visible = rows.slice(0, MAX_VISIBLE_ROWS);
     const columns = [];
     visible.forEach((row) => {
       if (!row || typeof row !== "object") return;
-      Object.keys(row).forEach((key) => { if (!columns.includes(key)) columns.push(key); });
+      Object.keys(row).forEach((key) => {
+        if (key === "time_ms" && dataset.provider === "kgi" && row.time_precision === "date") return;
+        if (!columns.includes(key)) columns.push(key);
+      });
     });
     if (!columns.length) {
       setText(byId("data-table-note"), "這個有界視窗沒有回傳資料列；不代表帳戶沒有其他期間的交易。");
@@ -703,6 +781,24 @@
         ? `畫面顯示前 ${MAX_VISIBLE_ROWS} 列；下載包含全部 ${rows.length} 列。先保留原始成交資料，再決定是否做 FIFO／已平倉分析。`
         : `畫面顯示全部 ${rows.length} 列。先保留原始成交資料，再決定是否做 FIFO／已平倉分析。`
     );
+  }
+
+  function updateKgiClassFilter(dataset) {
+    const field = byId("data-kgi-class-field");
+    const select = byId("data-kgi-class-filter");
+    if (!field || !select) return;
+    while (select.options.length > 1) select.remove(1);
+    select.value = "";
+    const isReport = dataset.provider === "kgi" && dataset.kind === "realizations";
+    field.hidden = !isReport || !dataset.rows?.length;
+    if (field.hidden) return;
+    const classes = new Set(dataset.rows.map((row) => row.trade_class).filter(Boolean));
+    [...classes].sort().forEach((value) => {
+      const option = document.createElement("option");
+      option.value = value;
+      setText(option, ({ "0": "現股", "3": "融資", "4": "融券", W: "現股當沖彙總", X: "資券當沖彙總" })[value] || value);
+      select.appendChild(option);
+    });
   }
 
   function appendSummaryTable(container, titleText, rows, timezone) {
@@ -737,15 +833,16 @@
     const card = byId("data-account-card");
     const groups = byId("data-account-groups");
     clearNode(groups);
-    if (dataset.kind !== "account") {
-      card.hidden = true;
-      return;
-    }
-    card.hidden = false;
     const summary = dataset.summary || {};
-    appendSummaryTable(groups, "幣別餘額", summary.balances || [], dataset.timezone);
-    appendSummaryTable(groups, "持倉與原始單位", summary.positions || [], dataset.timezone);
-    appendSummaryTable(groups, "可選帳戶（遮蔽標示）", summary.accounts || [], dataset.timezone);
+    card.hidden = dataset.kind !== "account";
+    if (!card.hidden) {
+      appendSummaryTable(groups, "幣別餘額", summary.balances || [], dataset.timezone);
+      if (dataset.provider !== "kgi") {
+        appendSummaryTable(groups, "持倉與原始單位", summary.positions || [], dataset.timezone);
+      }
+      appendSummaryTable(groups, "可選帳戶（遮蔽標示）", summary.accounts || [], dataset.timezone);
+    }
+    if (!Array.isArray(summary.accounts) || (card.hidden && dataset.provider !== "kgi")) return;
     const select = byId("data-account-ref");
     const previous = select.value;
     while (select.options.length > 1) select.remove(1);
@@ -759,6 +856,51 @@
     if ([...select.options].some((option) => option.value === previous)) select.value = previous;
   }
 
+  function renderKgiPnl(dataset) {
+    const card = byId("data-kgi-pnl-card");
+    const groups = byId("data-kgi-pnl-groups");
+    if (!card || !groups) return;
+    clearNode(groups);
+    card.hidden = dataset.provider !== "kgi" || dataset.kind !== "realizations";
+    if (card.hidden) return;
+    const summary = dataset.summary || {};
+    const reconciliation = summary.reconciliation || {};
+    const daily = Array.isArray(summary.daily_pnl) ? summary.daily_pnl : [];
+    const statusLabels = {
+      totals_match: "對帳單與已實現損益的可比金額一致。回傳涵蓋度與逐筆配對仍待確認。",
+      differences_found: "對帳差額共 " + formatCount(reconciliation.difference_count) + " 組，最多列出 100 組。",
+      no_realizations: "券商回傳空表。",
+      statement_unavailable: "對帳單未取得可比較結果。",
+      partial_realizations: "本次明細有截斷或無法辨識的資料列，暫不比較總額。",
+    };
+    setText(byId("data-kgi-pnl-note"), statusLabels[reconciliation.status] || "選擇帳戶後可查看損益和差額。");
+    const currencyGroups = new Map();
+    daily.forEach((row) => {
+      if (!currencyGroups.has(row.currency)) currencyGroups.set(row.currency, []);
+      currencyGroups.get(row.currency).push(row);
+    });
+    currencyGroups.forEach((rows, currency) => {
+      const points = rows.map((row) => Number(row.cumulative_pnl));
+      if (points.every(Number.isFinite) && points.length) {
+        const min = Math.min(0, ...points);
+        const max = Math.max(0, ...points);
+        const span = max - min || 1;
+        const chart = svgElement("svg", { viewBox: "0 0 640 112", width: "100%", role: "img",
+          "aria-label": currency + " 已回傳資料的累積損益走勢，數值見下方表格" });
+        const y = (value) => 92 - (value - min) * 74 / span;
+        chart.appendChild(svgElement("line", { x1: 12, x2: 628, y1: y(0), y2: y(0),
+          stroke: "currentColor", opacity: 0.35 }));
+        const coords = points.map((point, index) => [12 + 616 * index / Math.max(1, points.length - 1), y(point)]);
+        chart.appendChild(svgElement("polyline", { points: coords.map((point) => point.join(",")).join(" "),
+          fill: "none", stroke: "currentColor", "stroke-width": 2 }));
+        chart.appendChild(svgElement("circle", { cx: coords.at(-1)[0], cy: coords.at(-1)[1], r: 3, fill: "currentColor" }));
+        groups.appendChild(chart);
+      }
+      appendSummaryTable(groups, currency + " 每日與累積損益（已回傳資料）", rows, dataset.timezone);
+    });
+    appendSummaryTable(groups, "對帳差額（日期、標的與幣別）", reconciliation.differences, dataset.timezone);
+  }
+
   function renderDataset(dataset, job) {
     currentDataset = dataset;
     byId("data-result").hidden = false;
@@ -766,17 +908,25 @@
     const chart = byId("data-candle-chart");
     if (chart) chart.setAttribute("aria-label", dataset.kind === "fills" ? "實際成交價格與方向圖" : "唯讀 K 線與成交量圖");
     renderCandles(dataset);
+    updateKgiClassFilter(dataset);
     renderTable(dataset);
     renderAccount(dataset);
+    renderKgiPnl(dataset);
+    const isKgi = dataset.provider === "kgi";
     const analyzable = dataset.kind === "fills" || dataset.kind === "realizations";
     byId("data-analysis-card").hidden = !analyzable;
-    byId("crypto-analysis-confirmations").hidden = dataset.provider === "shioaji";
+    byId("crypto-analysis-confirmations").hidden = isKgi || dataset.provider === "shioaji";
     byId("shioaji-analysis-confirmations").hidden = dataset.provider !== "shioaji";
-    setText(byId("data-analysis-status"), analyzable ? "尚未建立已平倉交易；原始表格與下載仍可使用。" : "");
-    const privateRead = dataset.provider === "shioaji" || dataset.kind !== "candles";
+    byId("data-analyze").hidden = isKgi;
+    setText(byId("data-analysis-status"), isKgi
+      ? "歷史沖銷逐筆配對尚未核實。可在上方核對損益，或用「匯入交易紀錄」分析已有的完整平倉資料。"
+      : (analyzable ? "尚未建立已平倉交易；原始表格與下載仍可使用。" : ""));
+    const privateRead = isKgi || dataset.provider === "shioaji" || dataset.kind !== "candles";
+    const chooseAccount = isKgi && dataset.coverage?.reasons?.includes("account_selection_required");
     setText(
       byId("data-job-status"),
-      privateRead && job.authentication_verified
+      chooseAccount ? "請從「證券或期貨帳戶」選取帳戶，再按讀取資料。"
+        : privateRead && job.authentication_verified
         ? "讀取可用；只證明這次唯讀查詢成功，不證明帳戶已授予所有唯讀權限。"
         : "公開資料讀取完成；未使用私有憑證驗證。"
     );
@@ -983,6 +1133,7 @@
     setText(byId("credential-status"), "正在設定本機憑證參照……");
     try {
       const configured = await ui.post("/api/data-credentials", payload);
+      resetAccountChoices();
       const location = configured.remembered ? "Windows Credential Manager" : "本次程式記憶體";
       setText(byId("credential-status"), `已設定到${location}；尚未驗證遠端登入，第一次唯讀查詢後才知道是否可讀。`);
       suppressInvalidation = true;
@@ -1102,8 +1253,12 @@
     const syncForm = byId("data-sync-form");
     if (!credentialsForm || !syncForm) return;
     credentialsForm.addEventListener("submit", configureCredentials);
+    byId("data-kgi-class-filter")?.addEventListener("change", () => {
+      if (currentDataset) renderTable(currentDataset);
+    });
     credentialsForm.addEventListener("input", (event) => {
       if (event.target.id === "credential-use-saved") updateSavedCredentialMode();
+      if (event.target.id === "credential-profile") resetAccountChoices();
       invalidateForInput("憑證設定已變更；舊資料集與分析已失效。");
     });
     document.addEventListener("ui:state", (event) => {

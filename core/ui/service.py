@@ -555,6 +555,9 @@ class UIService:
             "invalid_response": "資料來源回應或輸入格式無法安全採用",
             "oversize": "資料超過本機工作階段的 4MiB 上限",
             "cancelled": "唯讀資料工作已取消",
+            "sdk_unavailable": "凱基 SDK 不可用；請從 Python 安裝環境使用相容版本。",
+            "kgi_query_failed": "凱基查詢沒有取得有效回覆；請檢查連線與資料權限。",
+            "worker_cleanup_failed": "凱基本機查詢暫存清理失敗。",
         }
         status = getattr(exc, "status", None)
         if isinstance(status, bool) or not isinstance(status, int):

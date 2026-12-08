@@ -39,6 +39,8 @@ Shioaji 工作程序會在本人可讀的專用暫存目錄執行，並把 SDK �
 
 ### 唯讀 API 資料頁的邊界
 
+凱基台股帳戶可用 Python 選配功能查詢已實現損益、對帳差額、持倉、會話成交與歷史還原日 K。安裝、登入與資料口徑見 [凱基 SuperPy 台股唯讀研究](kgi-superpy.md)。
+
 - Pionex、Binance 只支援現貨；公開 K 線不用憑證。私有成交與帳戶摘要才需要本機憑證。
 - Shioaji 支援台股／期貨的 K 線、持倉／餘額與已實現損益讀取；原始碼安裝需
   `pip install -e ".[data-api]"`，固定 `shioaji==1.7.7`。第一次帳戶與 API 申請由使用者自行完成。
@@ -58,7 +60,7 @@ Shioaji 工作程序會在本人可讀的專用暫存目錄執行，並把 SDK �
 | 你現在有什麼 | 先執行 | 會得到什麼 |
 |---|---|---|
 | 想用圖形流程 | `anti-gambling-trader ui` | 選瀏覽器／桌面，依既有五步完成示範、紀錄、分析、下載與紙上鷹架；需要時另開「API 資料」 |
-| 公開 K 線或本人唯讀 API 資料 | 圖形工作台「API 資料」 | Pionex／Binance／Shioaji 的來源綁定資料集、原始表格與可選已平倉分析 |
+| 公開 K 線或本人唯讀 API 資料 | 圖形工作台「API 資料」 | Pionex／Binance／Shioaji／凱基的來源綁定資料集和原始表格。符合已平倉資料契約時可進行分析。 |
 | 不知道從哪開始 | `anti-gambling-trader start` | 依素材顯示最短路徑 |
 | 一筆剛平倉的交易 | `anti-gambling-trader record` | 五個短問題，安全附加到 CSV |
 | 完整、連續交易紀錄 | `anti-gambling-trader fit-check my_trades.csv` | 停手／紙上模擬／極小額驗證分流 |

@@ -70,7 +70,7 @@ function fixture() {
   };
   const marker = "  bind();\n  if (typeof ui.getState";
   const instrumented = source.replace(marker, `  globalThis.audit = {
-    startSync, analyzeClosed, invalidateForInput, buildRequest, updateFormForProvider,
+    startSync, analyzeClosed, invalidateForInput, buildRequest, updateFormForProvider, renderDataset,
     seed(value) { currentJobId = value.jobId; currentJobStatus = value.status; currentDataset = value.dataset; currentQuery = value.query || null; },
     state() { return { active, closed, currentJobId, currentJobStatus, currentDataset, requestInFlight, queryGeneration, analysisGeneration, analysisPending: analysisPending !== null }; }
   };\n${marker}`);
@@ -89,6 +89,38 @@ function fixture() {
     },
   };
 }
+
+test("KGI report selects a masked account and displays a chart without unlocking trade analysis", () => {
+  const f = fixture();
+  f.node("data-provider").value = "kgi";
+  f.audit.updateFormForProvider();
+  f.node("data-symbol").value = "";
+  assert.equal(f.audit.buildRequest().query.market, "stock");
+  assert.equal(f.audit.buildRequest().query.symbol, undefined);
+  assert.equal(f.node("credential-remember").disabled, true);
+  f.audit.renderDataset({
+    provider: "kgi", kind: "realizations", market: "stock", timezone: "Asia/Taipei",
+    requested: {}, coverage: { complete: false, reasons: ["account_selection_required"] },
+    rows: [], summary: { accounts: [{ ref: "acct_test", label: "證券 ••••5432", market: "stock" }] },
+  }, { authentication_verified: true });
+  assert.equal(f.node("data-account-ref").options[1].value, "acct_test");
+  assert.match(f.node("data-job-status").textContent, /選取帳戶/);
+  f.node("data-account-ref").value = "acct_test";
+  assert.equal(f.audit.buildRequest().query.account_ref, "acct_test");
+  f.audit.renderDataset({
+    provider: "kgi", kind: "realizations", market: "stock", timezone: "Asia/Taipei",
+    requested: {}, coverage: { complete: false, reasons: ["broker_coverage_unverified"] },
+    rows: [{ symbol: "0050", row_grain: "day_trade_summary", pnl: "200" }],
+    summary: {
+      daily_pnl: [{ date: "2026-06-08", currency: "TWD", pnl: "200", cumulative_pnl: "200" }],
+      reconciliation: { status: "totals_match", differences: [] },
+    },
+  }, { authentication_verified: true });
+  assert.equal(f.node("data-kgi-pnl-card").hidden, false);
+  assert.ok(f.node("data-kgi-pnl-groups").children.length >= 2);
+  assert.equal(f.node("data-analyze").hidden, true);
+  assert.match(f.node("data-analysis-status").textContent, /逐筆配對尚未核實/);
+});
 
 test("navigation cancels an owned job, settles it, and permits a new sync", async () => {
   const f = fixture();

@@ -9,8 +9,9 @@ from collections.abc import Mapping
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
-PROVIDERS = frozenset({"pionex", "binance", "shioaji"})
+PROVIDERS = frozenset({"pionex", "binance", "shioaji", "kgi"})
 QUERY_KINDS = frozenset({"candles", "fills", "account"})
+KGI_QUERY_KINDS = QUERY_KINDS | {"executions"}
 INTERVALS = frozenset({"1m", "5m", "15m", "30m", "1h", "4h", "1d"})
 QUERY_KEYS = frozenset(
     {
@@ -120,7 +121,7 @@ def _validate_market(provider: str, value: Any) -> str:
     if provider in {"pionex", "binance"}:
         if market != "spot":
             raise _fail("market")
-    elif market not in {"stock", "futures"}:
+    elif market not in ({"stock"} if provider == "kgi" else {"stock", "futures"}):
         raise _fail("market")
     return market
 
@@ -137,7 +138,8 @@ def validate_query(provider: str, kind: str, query: Mapping[str, Any]) -> dict[s
 
     if not isinstance(provider, str) or provider not in PROVIDERS:
         raise _fail("provider")
-    if not isinstance(kind, str) or kind not in QUERY_KINDS:
+    kinds = KGI_QUERY_KINDS if provider == "kgi" else QUERY_KINDS
+    if not isinstance(kind, str) or kind not in kinds:
         raise _fail("kind")
     if not isinstance(query, Mapping):
         raise _fail("query")
@@ -149,6 +151,7 @@ def validate_query(provider: str, kind: str, query: Mapping[str, Any]) -> dict[s
         "candles": {"symbol", "market", "interval", "start_ms", "end_ms", "limit"},
         "fills": {"symbol", "market", "start_ms", "end_ms", "limit", "account_ref"},
         "account": {"symbol", "market", "account_ref"},
+        "executions": {"market", "account_ref"},
     }[kind]
     if any(key not in allowed for key in query):
         raise _fail("query_key")
@@ -157,15 +160,16 @@ def validate_query(provider: str, kind: str, query: Mapping[str, Any]) -> dict[s
     result["market"] = _validate_market(provider, query.get("market"))
 
     if kind in {"candles", "fills"}:
-        if "symbol" not in query:
+        if "symbol" in query:
+            result["symbol"] = _validate_symbol(provider, query["symbol"])
+        elif (provider, kind) != ("kgi", "fills"):
             raise _fail("symbol")
-        result["symbol"] = _validate_symbol(provider, query["symbol"])
     elif "symbol" in query:
         result["symbol"] = _validate_symbol(provider, query["symbol"])
 
     if kind == "candles":
         interval = _strict_string(query.get("interval"), "interval")
-        if interval not in INTERVALS:
+        if interval not in ({"1d"} if provider == "kgi" else INTERVALS):
             raise _fail("interval")
         result["interval"] = interval
 
@@ -179,7 +183,7 @@ def validate_query(provider: str, kind: str, query: Mapping[str, Any]) -> dict[s
         start_ms = (
             _strict_int(query["start_ms"], "start_ms")
             if "start_ms" in query
-            else max(0, end_ms - DEFAULT_RANGE_MS)
+            else max(0, end_ms - DEFAULT_RANGE_MS * (30 if provider == "kgi" else 1))
         )
         if start_ms < 0 or end_ms < 0 or start_ms > end_ms:
             raise _fail("time_range")

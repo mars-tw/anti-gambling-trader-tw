@@ -881,7 +881,11 @@ def normalize_closed_dataset(
     unsupported fee assets, and unconfirmed Shioaji P&L basis all fail closed.
     """
 
-    if not _dataset_is_bounded(dataset) or not _valid_envelope(dataset):
+    if not _dataset_is_bounded(dataset):
+        return _result(False, "invalid_dataset")
+    if dataset.get("provider") == "kgi":
+        return _result(False, "historical_close_pairing_unverified")
+    if not _valid_envelope(dataset):
         return _result(False, "invalid_dataset")
     if not _coverage_complete(
         dataset,

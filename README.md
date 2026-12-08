@@ -23,10 +23,11 @@ pip install -e ".[desktop,excel]"
 anti-gambling-trader ui --mode desktop
 ```
 
-若要從原始碼讀取 Shioaji 台股／期貨資料，另外安裝固定版本 SDK：
+若要從原始碼讀取券商資料，可依來源安裝選配 SDK：
 
 ```bash
 pip install -e ".[data-api]"  # shioaji==1.7.7；公開 Pionex／Binance K 線不需要此選配
+pip install -e ".[kgi]"       # 凱基 SuperPy 台股唯讀研究（Python 安裝版）
 ```
 
 若桌面元件不可用，請改用 `--mode browser`。兩種模式都只監聽

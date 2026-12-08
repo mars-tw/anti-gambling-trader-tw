@@ -1,0 +1,43 @@
+# 凱基 SuperPy 台股唯讀研究
+
+凱基使用者可在「API 資料」頁查詢已實現損益與對帳差額、帳戶持倉、會話成交回報和歷史還原日 K。瀏覽器與桌面視窗共用工作台。從 Python 安裝版使用此功能。
+
+```bash
+pip install -e ".[kgi]"
+python -m core.ui.launcher
+```
+
+選配安裝固定使用 `kgisuperpy 2.1.4`，請先完成凱基的開戶、API 申請與憑證前置設定。工作台使用凱基登入身分證字號及密碼登入正式環境，憑證由使用者依凱基流程管理。工作台只使用官方查詢介面。
+
+- [前置準備](https://superpy.kgieworld.com.tw/kgipythonapi/guide/tw/prefix)
+- [登入](https://superpy.kgieworld.com.tw/kgipythonapi/guide/tw/inAccount)
+- [設定證券帳號](https://superpy.kgieworld.com.tw/kgipythonapi/guide/tw/setTransaction)
+
+## 查詢與核對
+
+1. 在「API 資料」選擇「凱基 SuperPy 台股」，輸入本次連線使用的身分證字號及密碼。這組登入資料只保留在工作階段。每次查詢由獨立程序登入，並在 SDK 呼叫完成後登出。程序在私人暫存目錄使用從安裝清單複製的 SDK 檔案，查詢結束時清理該目錄。
+2. 選擇資料種類與區間，再按「讀取資料」。帳務有多個證券帳戶時，第一次會列出遮罩選項。選定後重新按「讀取資料」。K 線使用標的代號與帳戶的行情權限。
+3. 讀取明細和涵蓋狀態，可下載本次查詢的 CSV 或 JSON。CSV 附來源、區間與核對狀態，JSON 同時保留每日損益與對帳差額。檔案含個人交易資料，請依本機資料用途保管。
+
+| 資料種類 | 來源與口徑 |
+| --- | --- |
+| 已實現損益 | [`Account.RealizePL`](https://superpy.kgieworld.com.tw/kgipythonapi/guide/tw/accountRealizePL) 的 `D` 明細。標的留空查所選帳戶，或填代號篩選。以台北交易日期查詢，工作台限制在既有 31 天視窗。 `NETPL` 為券商回報損益，另列成本、稅費、交割金額及自設損益。 |
+| 對帳差額 | [`Account.BalanceStatement`](https://superpy.kgieworld.com.tw/kgipythonapi/guide/tw/accountBalanceStatement) 的 `D` 明細。同一帳戶與區間按交易日、標的與幣別比對 `NETPL` 金額。明細有截斷或格式錯誤時，暫不比對。差額提示供核對，可能來自兩個報表的口徑差異。 |
+| 持倉摘要 | [`Account.InventorySum("B")`](https://superpy.kgieworld.com.tw/kgipythonapi/guide/tw/accountInventorySum) 的券商持倉，單位為股。現股、零股、融資、融券和借券分欄列示。 |
+| 會話成交 | [`Account.ExecReport()`](https://superpy.kgieworld.com.tw/kgipythonapi/guide/tw/accountExecReport) 的會話回報。保留市場成交序號、委託別與券商回報數量，沒有歷史日期查詢。 |
+| 歷史還原日 K | [`Data.get`](https://superpy.kgieworld.com.tw/kgipythonapi/guide/tw/getData) 的個股、ETF、大盤還原日資料集。只取查詢日前的交易日。成交量沿用該資料集的口徑。 |
+
+## 使用損益資料
+
+曲線呈現回傳列按幣別分組的累積已實現損益。已回傳的最早、最晚日期只表示實際收到的資料範圍。成功空表表示本次回覆無明細，查詢失敗會另行顯示。即使同期間的兩份報表金額相符，仍需另有資料確認完整性與逐筆沖銷。
+
+`D` 明細可能包含券商的當沖彙總。工作台保留彙總列供查閱及匯出，並停用該資料集的逐筆勝率、期望值與交易判定。若已持有完整的逐筆平倉紀錄，可透過工作台原有的「匯入交易紀錄」分析。
+
+## 離線驗證
+
+```bash
+python -m pytest tests/test_kgi_data_worker.py tests/test_ui_data_api.py -q
+node --test tests/ui_api_state.test.cjs
+```
+
+測試以合成券商回報檢查帳戶選擇、資料口徑、對帳差額、空表、失敗及匯出。歷史涵蓋上限、正式環境目前權限與特定日期的實帳回傳，需按帳戶和使用的 SDK 版本核實。

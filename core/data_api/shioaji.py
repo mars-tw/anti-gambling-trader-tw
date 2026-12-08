@@ -1,4 +1,4 @@
-"""Parent-side Shioaji client using one owned, bounded worker process."""
+"""Parent-side brokerage SDK clients using one owned, bounded worker process."""
 
 from __future__ import annotations
 
@@ -371,10 +371,10 @@ def _contains_secret_value(value: Any, secrets: tuple[str, ...]) -> bool:
     return False
 
 
-class ShioajiDataClient:
-    """Read-only Shioaji client with a killable login/SDK isolation boundary."""
+class _OwnedSDKDataClient:
+    """Read-only SDK client with a killable login isolation boundary."""
 
-    provider = "shioaji"
+    provider: str
 
     def __init__(
         self,
@@ -393,23 +393,24 @@ class ShioajiDataClient:
 
     def fetch(self, kind: str, query: Mapping[str, Any], context: SyncContext) -> dict[str, Any]:
         context.check()
-        validation_kind = "fills" if kind == "realizations" else kind
-        if validation_kind not in {"candles", "fills", "account"}:
-            raise ValueError("kind")
-        validated = validate_query(self.provider, validation_kind, query)
+        validated = validate_query(
+            self.provider, "fills" if kind == "realizations" else kind, query,
+        )
         api_key, api_secret = _credential_values(self._credentials)
+        capabilities = {
+            "read_only": True,
+            "allow_orders": False,
+            "credentials_transport": "anonymous-stdin-memory-only",
+        }
+        if self.provider == "shioaji":
+            capabilities["allow_ca"] = False
         request = {
             "protocol": _PROTOCOL,
             "action": "fetch",
             "kind": kind,
             "query": validated,
             "captured_at_ms": _context_now_ms(context),
-            "request_capabilities": {
-                "read_only": True,
-                "allow_orders": False,
-                "allow_ca": False,
-                "credentials_transport": "anonymous-stdin-memory-only",
-            },
+            "request_capabilities": capabilities,
             "credentials": {"api_key": api_key, "api_secret": api_secret},
         }
         expected_kind = "realizations" if kind in {"fills", "realizations"} else kind
@@ -440,7 +441,7 @@ class ShioajiDataClient:
         result = self._invoke(None, context, sdk_info=True)
         if not isinstance(result, Mapping):
             raise DataAPIError("invalid_response")
-        if result.get("sdk") != "shioaji" or result.get("login_performed") is not False:
+        if result.get("sdk") != self.provider or result.get("login_performed") is not False:
             raise DataAPIError("invalid_response")
         return dict(result)
 
@@ -451,11 +452,16 @@ class ShioajiDataClient:
         *,
         sdk_info: bool = False,
     ) -> Any:
-        if sdk_info:
-            command = _worker_command() + ["--sdk-info"]
-            payload = None
+        if self.provider == "kgi":
+            if getattr(sys, "frozen", False):
+                raise DataAPIError("sdk_unavailable")
+            command = [sys.executable, "-m", "core.data_api.kgi_worker"]
         else:
             command = _worker_command()
+        if sdk_info:
+            command += ["--sdk-info"]
+            payload = None
+        else:
             try:
                 payload = json.dumps(
                     request,
@@ -473,6 +479,7 @@ class ShioajiDataClient:
         environment["SJ_CONTRACTS_PATH"] = str(runtime_dir)
         environment["SJ_LOG_PATH"] = os.devnull
         environment["SJ_DATASTORE_ENABLED"] = "false"
+        environment["PYTHONDONTWRITEBYTECODE"] = "1"
         if not bool(getattr(sys, "frozen", False)):
             environment["PYTHONPATH"] = str(Path(__file__).resolve().parents[2])
         else:
@@ -529,7 +536,8 @@ class ShioajiDataClient:
             self._kill_owned(process)
             raise DataAPIError("network") from None
         finally:
-            _cleanup_owned_temp(runtime_dir)
+            if not _cleanup_owned_temp(runtime_dir) and self.provider == "kgi":
+                raise DataAPIError("worker_cleanup_failed")
 
     @staticmethod
     def _kill_owned(process: Any) -> None:
@@ -584,8 +592,8 @@ class ShioajiDataClient:
             raise DataAPIError(code)
         raise DataAPIError("invalid_response")
 
-    @staticmethod
     def _validate_dataset(
+        self,
         result: Any,
         expected_kind: str,
         query: Mapping[str, Any],
@@ -596,7 +604,7 @@ class ShioajiDataClient:
             raise DataAPIError("invalid_response")
         if result.get("schema_version") != "api-data-v1":
             raise DataAPIError("invalid_response")
-        if result.get("provider") != "shioaji" or result.get("kind") != expected_kind:
+        if result.get("provider") != self.provider or result.get("kind") != expected_kind:
             raise DataAPIError("invalid_response")
         if result.get("market") != query.get("market"):
             raise DataAPIError("invalid_response")
@@ -625,4 +633,12 @@ class ShioajiDataClient:
             raise DataAPIError("invalid_response")
 
 
-__all__ = ("ShioajiDataClient",)
+class ShioajiDataClient(_OwnedSDKDataClient):
+    provider = "shioaji"
+
+
+class KGIDataClient(_OwnedSDKDataClient):
+    provider = "kgi"
+
+
+__all__ = ("ShioajiDataClient", "KGIDataClient")

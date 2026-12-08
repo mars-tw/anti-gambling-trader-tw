@@ -107,6 +107,9 @@ _USER_MESSAGES = {
     "invalid_response": "回應格式無效",
     "oversize": "回應過大",
     "cancelled": "已取消",
+    "sdk_unavailable": "凱基 SDK 不可用",
+    "kgi_query_failed": "凱基查詢未取得有效回覆",
+    "worker_cleanup_failed": "本機查詢暫存清理失敗",
 }
 
 _SAFE_CODES = frozenset(_USER_MESSAGES)
