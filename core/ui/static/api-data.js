@@ -143,6 +143,7 @@
   let queryGeneration = 0;
   let analysisGeneration = 0;
   let activeSync = null;
+  let credentialSubmission = null;
   let analysisPending = null;
   const ownedSyncs = new Set();
   let suppressInvalidation = false;
@@ -265,7 +266,10 @@
     requestInFlight = Boolean(busy);
     const sync = byId("data-sync");
     const cancel = byId("data-cancel");
-    if (sync) sync.disabled = busy || closed;
+    const credentialSubmit = byId("credential-submit");
+    const controlsBusy = busy || closed || credentialSubmission !== null;
+    if (sync) sync.disabled = controlsBusy;
+    if (credentialSubmit) credentialSubmit.disabled = controlsBusy;
     if (cancel) {
       cancel.hidden = !busy;
       cancel.disabled = !busy || closed || currentJobStatus === "cancel_requested";
@@ -282,7 +286,7 @@
 
   function updateResultActions() {
     byId("data-view-result").hidden = closed || requestInFlight || currentDataset?.provider !== "kgi";
-    byId("data-kgi-recent").hidden = closed || requestInFlight || !recentKgiJob
+    byId("data-kgi-recent").hidden = closed || requestInFlight || credentialSubmission !== null || !recentKgiJob
       || Boolean(currentDataset && recentKgiJob.job_id === currentJobId);
   }
 
@@ -303,11 +307,12 @@
 
   async function restoreKgiResult() {
     const last = recentKgiJob;
-    if (!last || closed || requestInFlight) return;
+    if (!last || closed || requestInFlight || credentialSubmission) return;
     const generation = queryGeneration;
     try {
       const job = await ui.api(`/api/data-job/${last.job_id}`);
-      if (closed || generation !== queryGeneration || requestInFlight || recentKgiJob?.job_id !== last.job_id) return;
+      if (closed || generation !== queryGeneration || requestInFlight || credentialSubmission
+          || recentKgiJob?.job_id !== last.job_id) return;
       if (job.job_id !== last.job_id || job.provider !== "kgi" || job.status !== "completed" || job.result?.provider !== "kgi") {
         forgetRecentKgiJob(last.job_id);
         setText(byId("data-job-status"), "這筆查詢結果已無法顯示，可能已由新的查詢取代。");
@@ -332,7 +337,8 @@
       if (matchingAccounts.length === 1) byId("data-account-ref").value = matchingAccounts[0].ref;
       showResult();
     } catch (error) {
-      if (closed || generation !== queryGeneration || requestInFlight) return;
+      if (closed || generation !== queryGeneration || requestInFlight || credentialSubmission
+          || recentKgiJob?.job_id !== last.job_id) return;
       if (error?.status === 404) forgetRecentKgiJob(last.job_id);
       setText(byId("data-job-status"), "無法讀取本機的上一次查詢結果。");
     }
@@ -360,6 +366,7 @@
     refreshTimer = null;
     const result = byId("data-result");
     if (result) result.hidden = true;
+    byId("data-progress").hidden = true;
     clearNode(byId("data-candle-chart"));
     clearNode(byId("data-table-head"));
     clearNode(byId("data-table-body"));
@@ -456,6 +463,7 @@
     const credentialPanel = byId("data-credentials-panel");
     const credentialProvider = byId("credential-provider");
     if (selectedProvider !== null && selectedProvider !== provider) {
+      if (credentialSubmission) credentialSubmission.superseded = true;
       byId("credential-key").value = "";
       byId("credential-secret").value = "";
       resetAccountChoices();
@@ -1092,9 +1100,11 @@
     if (owner.pollTimer !== null) window.clearTimeout(owner.pollTimer);
     owner.pollTimer = null;
     ownedSyncs.delete(owner);
+    if (closed) return;
+    const cleanupMessage = job?.error?.code === "worker_cleanup_failed" ? job.error.message : null;
+    if (owner.abandoned && cleanupMessage) ui.showError(cleanupMessage);
     if (activeSync !== owner) return;
     activeSync = null;
-    if (closed) return;
 
     const status = job && job.status ? job.status : "failed";
     currentJobStatus = status;
@@ -1117,10 +1127,9 @@
       setJobBusy(false);
       setText(
         byId("data-job-status"),
-        job?.error?.code === "worker_cleanup_failed" ? job.error.message
-          : status === "cancelled"
+        cleanupMessage || (status === "cancelled"
           ? "唯讀資料工作已取消，沒有採用部分結果。"
-          : "唯讀資料工作已失去目前查詢的所有權；沒有採用回傳資料。"
+          : "唯讀資料工作已失去目前查詢的所有權；沒有採用回傳資料。")
       );
       return;
     }
@@ -1191,7 +1200,7 @@
   }
 
   async function startSync(automatic = false) {
-    if (closed || requestInFlight || (activeSync && !activeSync.settled)) return;
+    if (closed || requestInFlight || credentialSubmission || (activeSync && !activeSync.settled)) return;
     if (automatic && !active) return;
     if (refreshTimer !== null) window.clearTimeout(refreshTimer);
     refreshTimer = null;
@@ -1273,8 +1282,9 @@
 
   async function configureCredentials(event) {
     event.preventDefault();
-    if (closed || requestInFlight) return;
+    if (closed || requestInFlight || credentialSubmission) return;
     const form = event.currentTarget;
+    if (!form.reportValidity()) return;
     const keyInput = byId("credential-key");
     const secretInput = byId("credential-secret");
     const payload = {
@@ -1285,36 +1295,33 @@
       remember: byId("credential-remember").checked,
       use_saved: byId("credential-use-saved").checked,
     };
-    if (!form.reportValidity()) return;
-    const previousRecentJobId = recentKgiJob?.job_id;
-    const generation = queryGeneration;
+    const submission = { superseded: false };
+    credentialSubmission = submission;
+    keyInput.value = "";
+    secretInput.value = "";
+    setJobBusy(false);
     setText(byId("credential-status"), "正在設定本機憑證參照……");
     try {
       const configured = await ui.post("/api/data-credentials", payload);
       if (closed) return;
-      forgetRecentKgiJob(previousRecentJobId);
-      if (generation !== queryGeneration) return;
+      recentKgiJob = null;
+      if (submission.superseded) return;
       invalidateForInput("登入資料已更新，請再次讀取資料。");
       resetAccountChoices();
       const location = configured.remembered ? "Windows Credential Manager" : "本次程式記憶體";
       setText(byId("credential-status"), configured.provider === "kgi"
         ? "已設定本次凱基登入資料。按「讀取資料」驗證登入。"
         : `已設定到${location}；尚未驗證遠端登入。`);
-      suppressInvalidation = true;
-      byId("data-provider").value = configured.provider;
-      byId("credential-provider").value = configured.provider;
       byId("credential-profile").value = configured.profile;
-      suppressInvalidation = false;
-      updateFormForProvider();
     } catch (error) {
+      if (closed || submission.superseded) return;
       const message = error && error.message ? error.message : "無法設定本機憑證。";
       setText(byId("credential-status"), message);
       ui.showError(message);
     } finally {
-      // Password fields are always cleared after the POST attempt, including
-      // server-side validation failures.
-      keyInput.value = "";
-      secretInput.value = "";
+      credentialSubmission = null;
+      setJobBusy(false);
+      scheduleRefresh();
     }
   }
 
@@ -1427,7 +1434,13 @@
     });
     credentialsForm.addEventListener("input", (event) => {
       if (event.target.id === "credential-use-saved") updateSavedCredentialMode();
-      if (event.target.id === "credential-profile") resetAccountChoices();
+      if (event.target.id === "credential-profile") {
+        resetAccountChoices();
+        if (credentialSubmission) {
+          credentialSubmission.superseded = true;
+          setText(byId("credential-status"), "連線名稱已變更。請確認這個連線的登入資料。");
+        }
+      }
       invalidateForInput("憑證設定已變更；舊資料集與分析已失效。");
     });
     document.addEventListener("ui:state", (event) => {
@@ -1485,6 +1498,7 @@
         if (activeSync && !activeSync.settled) {
           currentJobStatus = "cancel_requested";
           setJobBusy(true);
+          byId("data-progress").hidden = true;
           cancelOwnedSync(activeSync);
         }
       }
@@ -1505,6 +1519,7 @@
       currentJobStatus = null;
       currentQuery = null;
       activeSync = null;
+      byId("data-progress").hidden = true;
       setJobBusy(false);
     });
     updateSavedCredentialMode();

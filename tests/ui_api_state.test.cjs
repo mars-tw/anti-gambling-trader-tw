@@ -11,8 +11,9 @@ const source = fs.readFileSync(sourcePath, "utf8").replace(/\r\n/g, "\n");
 
 function deferred() {
   let resolve;
-  const promise = new Promise((done) => { resolve = done; });
-  return { promise, resolve };
+  let reject;
+  const promise = new Promise((done, fail) => { resolve = done; reject = fail; });
+  return { promise, resolve, reject };
 }
 
 function fixture() {
@@ -21,9 +22,11 @@ function fixture() {
   const timers = new Map();
   const calls = [];
   const applied = [];
+  const errors = [];
   let nextTimer = 1;
   let syncReply = null;
   let analyzeReply = null;
+  let credentialsReply = null;
   let jobReply = null;
   const defaults = {
     "data-provider": "binance", "data-kind": "fills", "data-market": "spot",
@@ -50,7 +53,10 @@ function fixture() {
       calls.push({ method: "POST", endpoint, payload });
       if (endpoint === "/api/data-sync") return syncReply ? syncReply.promise : { job_id: `job-${calls.length}`, status: "running" };
       if (endpoint === "/api/data-analyze") return analyzeReply ? analyzeReply.promise : { available: true, analysis: { id: "fresh" } };
-      if (endpoint === "/api/data-credentials") return { provider: payload.provider, profile: payload.profile, remembered: false };
+      if (endpoint === "/api/data-credentials") {
+        return credentialsReply ? credentialsReply.promise
+          : { provider: payload.provider, profile: payload.profile, remembered: false };
+      }
       return { status: "running" };
     },
     api: async (endpoint) => {
@@ -59,7 +65,7 @@ function fixture() {
       return jobReply || { status: "cancelled" };
     },
     invalidateAnalysis() {}, applyAnalysis(analysis) { applied.push(analysis); },
-    showNotice() {}, showError() {}, getState() { return null; }, downloadArtifact: async () => {},
+    showNotice() {}, showError(message) { errors.push(message); }, getState() { return null; }, downloadArtifact: async () => {},
   };
   const context = {
     console, Intl, Date, Number, Math, Object, Array, String, Boolean, Promise, Set, Map, Error,
@@ -83,9 +89,10 @@ function fixture() {
   assert.notEqual(instrumented, source, "test instrumentation must find the real bootstrap");
   vm.runInNewContext(instrumented, context, { filename: sourcePath, timeout: 1000 });
   return {
-    audit: context.audit, node, calls, applied, timers,
+    audit: context.audit, node, calls, applied, errors, timers,
     setSync(reply) { syncReply = reply; }, setAnalyze(reply) { analyzeReply = reply; },
     setJob(reply) { jobReply = reply; },
+    setCredentials(reply) { credentialsReply = reply; },
     event(type, detail) { for (const listener of events.get(type) || []) listener({ detail }); },
     change(id) { for (const listener of node(id).listeners.change || []) listener({ target: node(id) }); },
     click(id) { return Promise.all((node(id).listeners.click || []).map((listener) => listener({ target: node(id) }))); },
@@ -267,6 +274,83 @@ test("KGI cancellation and post-login failure settle the credential message", as
   await failed.audit.startSync();
   await failed.flushTimers();
   assert.match(failed.node("credential-status").textContent, /未完成.*登入已通過/);
+});
+
+test("credential submission settles after a query edit and preserves newer form input", async () => {
+  const f = fixture();
+  await f.click("data-kgi-history");
+  const reply = deferred();
+  f.setCredentials(reply);
+  f.node("data-account-ref").value = "old-account";
+  f.node("credential-key").value = "fixture-id";
+  f.node("credential-secret").value = "fixture-secret";
+  const submission = f.submit("data-credentials-form");
+  assert.equal(f.node("credential-secret").value, "");
+  assert.equal(f.node("credential-submit").disabled, true);
+  assert.equal(f.node("data-sync").disabled, true);
+  f.node("data-symbol").value = "0050";
+  f.input("data-sync-form", "data-symbol");
+  f.node("credential-secret").value = "next-fixture-secret";
+  f.input("data-credentials-form", "credential-secret");
+  await f.submit("data-credentials-form");
+  await f.audit.startSync();
+  assert.deepEqual(f.calls.map(({ endpoint }) => endpoint), ["/api/data-credentials"]);
+  f.event("ui:state", { state: { data_api: { job: {
+    job_id: "1".repeat(32), provider: "kgi", status: "completed",
+  } } } });
+  assert.equal(f.node("data-kgi-recent").hidden, true);
+  reply.resolve({ provider: "kgi", profile: "default", remembered: false });
+  await submission;
+  assert.equal(f.node("credential-secret").value, "next-fixture-secret");
+  assert.equal(f.node("data-account-ref").value, "");
+  assert.equal(f.node("data-symbol").value, "0050");
+  assert.equal(f.node("data-sync").disabled, false);
+  assert.equal(f.node("data-kgi-recent").hidden, true);
+  assert.match(f.node("credential-status").textContent, /已設定本次凱基登入資料/);
+});
+
+test("superseded credential failures cannot change the active message or clear typed input", async () => {
+  const transitions = [
+    (f) => { f.node("data-provider").value = "binance"; f.change("data-provider"); },
+    (f) => { f.node("credential-profile").value = "different"; f.input("data-credentials-form", "credential-profile"); },
+    (f) => f.event("ui:session-close", {}),
+  ];
+  for (const transition of transitions) {
+    const f = fixture();
+    await f.click("data-kgi-history");
+    const reply = deferred();
+    f.setCredentials(reply);
+    const submission = f.submit("data-credentials-form");
+    transition(f);
+    const message = f.node("credential-status").textContent;
+    const latestInput = f.audit.state().closed ? "" : "new-fixture-input";
+    f.node("credential-key").value = latestInput;
+    reply.reject(new Error("上一筆測試憑證未提交"));
+    await submission;
+    assert.equal(f.node("credential-status").textContent, message);
+    assert.equal(f.node("credential-key").value, latestInput);
+    assert.deepEqual(f.errors, []);
+  }
+});
+
+test("input edits hide progress and abandoned KGI cleanup errors stay visible", async () => {
+  const failure = { code: "worker_cleanup_failed", message: "凱基本機查詢暫存清理失敗。" };
+  for (const cancelBy of ["edit", "navigate"]) {
+    const f = fixture();
+    f.event("ui:section-change", { section: "api-data" });
+    await f.click("data-kgi-history");
+    await f.audit.startSync();
+    assert.equal(f.node("data-progress").hidden, false);
+    if (cancelBy === "edit") f.input("data-sync-form", "data-symbol");
+    else f.event("ui:section-change", { section: "results" });
+    assert.equal(f.node("data-progress").hidden, true);
+    const activeMessage = f.node("data-job-status").textContent;
+    f.setJob({ status: "failed", error: failure });
+    await f.flushTimers();
+    assert.equal(f.node("data-progress").hidden, true);
+    if (cancelBy === "edit") assert.equal(f.node("data-job-status").textContent, activeMessage);
+    assert.deepEqual(f.errors, [failure.message]);
+  }
 });
 
 test("navigation cancels an owned job, settles it, and permits a new sync", async () => {

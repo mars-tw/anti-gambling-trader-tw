@@ -51,6 +51,7 @@ _SAFE_ERROR_CODES = frozenset(
         "sdk_unavailable",
         "kgi_query_failed",
         "kgi_account_attribution",
+        "kgi_account_labels_ambiguous",
         "worker_cleanup_failed",
     }
 )
@@ -66,6 +67,7 @@ _ERROR_MESSAGES = {
     "sdk_unavailable": "凱基 SDK 不可用；請從 Python 安裝環境使用相容版本。",
     "kgi_query_failed": "凱基查詢沒有取得有效回覆；請檢查連線與資料權限。",
     "kgi_account_attribution": "凱基回報的帳號或分公司無法核對。這次資料未採用。",
+    "kgi_account_labels_ambiguous": "有凱基帳戶的分公司與遮罩尾碼相同，工作台無法安全區分。請使用券商帳務工具查詢。",
     "worker_cleanup_failed": "凱基本機查詢暫存清理失敗。",
 }
 
@@ -740,6 +742,12 @@ class DataManager:
                 "source_coverage": "unverified",
                 "reconciliation_status": summary.get("reconciliation", {}).get("status"),
             }
+            if kind == "candles":
+                source_fields.update(
+                    symbol=dataset.get("symbol"),
+                    price_basis=summary.get("price_basis"),
+                    volume_basis=summary.get("volume_basis"),
+                )
             rows = [{**row, **source_fields} for row in rows]
             fieldnames = list(dict.fromkeys([*fieldnames, *source_fields]))
         output = io.StringIO(newline="")

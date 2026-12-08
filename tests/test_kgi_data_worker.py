@@ -2,6 +2,8 @@
 
 from datetime import datetime, timezone
 from hashlib import sha256
+import csv
+from io import StringIO
 import json
 from pathlib import Path, PurePosixPath
 import subprocess
@@ -192,6 +194,28 @@ def test_kgi_multi_account_requires_choice_and_checks_exact_account_readback():
     assert ("set", "7612345") in sdk.calls
 
 
+def test_same_tail_account_choices_use_branch_without_exposing_more_digits():
+    sdk = Broker()
+    other_number = "7615432"
+    other = {"account": other_number, "broker_id": "9200", "account_flag": "證券"}
+    sdk.accounts.append(other)
+    choice = handle_request(request(), sdk_module=sdk)["result"]
+    accounts = choice["summary"]["accounts"]
+    assert [account["label"] for account in accounts] == [
+        "證券 ••••5432 · 分公司 9280", "證券 ••••5432 · 分公司 9200",
+    ]
+    sdk.account_readback = other
+    selected = handle_request(request(account_ref=accounts[1]["ref"]), sdk_module=sdk)["result"]
+    assert selected["summary"]["selected_account"] == accounts[1]["label"]
+    assert all(number not in json.dumps(selected) for number in (ACCOUNT, other_number))
+
+    other["broker_id"] = BRANCH
+    sdk.calls.clear()
+    blocked = handle_request(request(), sdk_module=sdk)
+    assert blocked["error"]["code"] == "kgi_account_labels_ambiguous"
+    assert sdk.calls == ["login", "logout"]
+
+
 @pytest.mark.parametrize(("kind", "query"), [
     ("account", {"market": "futures"}),
     ("candles", {"symbol": "0050", "interval": "5m"}),
@@ -277,7 +301,7 @@ def test_report_requires_account_and_branch_attribution(kind, method, branch_fie
 
 def test_account_references_stay_in_the_session_and_out_of_exports():
     sdk = Broker()
-    sdk.accounts.append({"account": "2468135", "broker_id": BRANCH, "account_flag": "證券"})
+    sdk.accounts.append({"account": "2465432", "broker_id": "9200", "account_flag": "證券"})
 
     def factory(provider, *, transport, credentials):
         return KGIDataClient(credentials=credentials, popen_factory=_popen_factory(sdk, []))
@@ -299,6 +323,11 @@ def test_account_references_stay_in_the_session_and_out_of_exports():
             chosen = _finish_job(manager, manager.start("kgi", "fills", {**query, "account_ref": ref}))
             assert chosen["status"] == "completed"
             assert chosen["result"]["summary"]["accounts"][0]["ref"] == ref
+            for export_format in ("json", "csv"):
+                _, _, exported = manager.export(chosen["job_id"], export_format)
+                assert accounts[0]["label"].encode() in exported
+                assert accounts[1]["label"].encode() not in exported
+                assert all(account["ref"].encode() not in exported for account in accounts)
         assert refs[0] != refs[1]
     finally:
         for manager in managers:
@@ -385,6 +414,12 @@ def test_exported_kgi_candles_replay_in_generated_project(tmp_path):
         state = _finish_job(manager, job)
         assert state["status"] == "completed", state
         _, _, export = manager.export(job["job_id"], "json")
+        _, _, candles_csv = manager.export(job["job_id"], "csv")
+        exported_rows = list(csv.DictReader(StringIO(candles_csv.decode("utf-8-sig"))))
+        assert exported_rows
+        assert {(row["symbol"], row["price_basis"], row["volume_basis"]) for row in exported_rows} == {
+            ("0050", "adjusted", "broker_reported"),
+        }
     finally:
         manager.close()
 

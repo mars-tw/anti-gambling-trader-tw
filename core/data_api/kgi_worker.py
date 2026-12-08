@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Callable, Mapping
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
@@ -173,6 +173,10 @@ def _accounts(api: Any, ref_key: bytes) -> tuple[list[dict[str, str]], dict[str,
         by_ref[ref] = (number, broker)
         tail = number[-4:] if len(number) > 4 else ""
         descriptors.append({"ref": ref, "label": f"證券 ••••{tail}", "market": "stock"})
+    counts = Counter(account["label"] for account in descriptors)
+    for account in descriptors:
+        if counts[account["label"]] > 1:
+            account["label"] += f" · 分公司 {by_ref[account['ref']][1]}"
     return descriptors, by_ref
 
 
@@ -468,6 +472,8 @@ def handle_request(request: Any, *, sdk_module: Any = None,
             reasons.append("kgi_daily_closed_dates_only")
         else:
             report_stage("selecting_account")
+            if len({account["label"] for account in descriptors}) != len(descriptors):
+                raise _WorkerFailure("kgi_account_labels_ambiguous")
             selected, required = _select_account(query, descriptors, by_ref)
             if required:
                 rows, raw_count, rejected, truncated = [], 0, 0, False
