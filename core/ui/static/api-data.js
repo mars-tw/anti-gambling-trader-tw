@@ -238,24 +238,24 @@
     });
   }
 
-  function isPublicCandleRequest() {
-    return Boolean(
-      currentQuery && currentQuery.kind === "candles" &&
-      (currentQuery.provider === "pionex" || currentQuery.provider === "binance")
-    );
+  function publicRefreshRequest() {
+    if (currentJobStatus !== "completed" || currentQuery?.kind !== "candles" || currentDataset?.kind !== "candles"
+        || currentDataset.provider !== currentQuery.provider) return null;
+    return currentQuery.provider === "pionex" || currentQuery.provider === "binance" ? currentQuery : null;
   }
 
   function scheduleRefresh() {
     if (refreshTimer !== null) window.clearTimeout(refreshTimer);
     refreshTimer = null;
-    if (!active || closed || !currentDataset || !isPublicCandleRequest()) return;
+    const request = publicRefreshRequest();
+    if (!active || closed || !request) return;
     const captured = currentDataset.captured_at
       ? `上次成功：${formatTime(currentDataset.captured_at, currentDataset.timezone)}`
       : "尚無成功讀取時間";
     setText(byId("data-refresh-status"), `${captured}；留在本頁時 30 秒後自動刷新。`);
     refreshTimer = window.setTimeout(() => {
       refreshTimer = null;
-      if (active && !closed && !requestInFlight && currentJobStatus !== "running") {
+      if (active && !closed && !requestInFlight && publicRefreshRequest() === request) {
         startSync(true);
       }
     }, AUTO_REFRESH_MS);
@@ -286,6 +286,13 @@
       || Boolean(currentDataset && recentKgiJob.job_id === currentJobId);
   }
 
+  function forgetRecentKgiJob(jobId) {
+    if (jobId && recentKgiJob?.job_id === jobId) {
+      recentKgiJob = null;
+      updateResultActions();
+    }
+  }
+
   function showResult() {
     const result = byId("data-result");
     if (!result.hidden) {
@@ -302,6 +309,7 @@
       const job = await ui.api(`/api/data-job/${last.job_id}`);
       if (closed || generation !== queryGeneration || requestInFlight || recentKgiJob?.job_id !== last.job_id) return;
       if (job.job_id !== last.job_id || job.provider !== "kgi" || job.status !== "completed" || job.result?.provider !== "kgi") {
+        forgetRecentKgiJob(last.job_id);
         setText(byId("data-job-status"), "這筆查詢結果已無法顯示，可能已由新的查詢取代。");
         return;
       }
@@ -318,12 +326,14 @@
       }
       currentJobId = job.job_id;
       currentJobStatus = job.status;
+      currentQuery = null;
       renderDataset(dataset, job);
       const matchingAccounts = (dataset.summary?.accounts || []).filter((account) => account.label === dataset.summary?.selected_account);
       if (matchingAccounts.length === 1) byId("data-account-ref").value = matchingAccounts[0].ref;
       showResult();
     } catch (error) {
       if (closed || generation !== queryGeneration || requestInFlight) return;
+      if (error?.status === 404) forgetRecentKgiJob(last.job_id);
       setText(byId("data-job-status"), "無法讀取本機的上一次查詢結果。");
     }
   }
@@ -367,6 +377,9 @@
     stopTimers();
     if (owner) cancelOwnedSync(owner);
     activeSync = null;
+    if (owner?.request.provider === "kgi" && byId("data-provider").value === "kgi") {
+      setText(byId("credential-status"), "查詢設定已變更。下次讀取時會重新驗證凱基登入。");
+    }
     clearRenderedDataset(reason || "設定已變更；舊資料集與分析已失效。");
     invalidateAnalysisState("API 設定或輸入已變更；舊分析與匯出綁定已失效。");
   }
@@ -446,6 +459,7 @@
       byId("credential-key").value = "";
       byId("credential-secret").value = "";
       resetAccountChoices();
+      setText(byId("credential-status"), "按「讀取資料」時，工作台會確認目前登入資料。");
     }
     selectedProvider = provider;
     credentialProvider.value = provider;
@@ -457,11 +471,12 @@
     const secretLabel = byId("credential-secret-label");
     if (keyLabel) setText(keyLabel, isKgi ? "凱基登入身分證字號" : "API Key");
     if (secretLabel) setText(secretLabel, isKgi ? "凱基登入密碼" : "API Secret");
-    for (const id of ["credential-remember", "credential-use-saved"]) {
-      const option = byId(id);
-      option.disabled = isKgi;
-      if (isKgi) option.checked = false;
-    }
+    setText(byId("credential-legend"), isKgi ? "凱基正式環境登入資料" : "本機唯讀憑證");
+    setText(byId("credential-submit"), isKgi ? "設定本次凱基登入資料" : "設定本次唯讀憑證");
+    setText(byId("credential-hint"), isKgi
+      ? "身分證字號與密碼只保留在本次程式記憶體。按「讀取資料」時才登入正式環境進行唯讀查詢。CA 憑證依凱基流程管理。"
+      : "未勾「記住」時只留在本次程式記憶體。結束工作階段會清除參照。");
+    updateSavedCredentialMode();
 
     suppressInvalidation = true;
     try {
@@ -493,6 +508,8 @@
       account.disabled = !accountApplicable;
       if (!accountApplicable) account.value = "";
       limit.max = kind === "fills" ? "5000" : "2000";
+      setText(byId("data-refresh-status"), isCandles && !isKgi && !isShioaji
+        ? "公開 K 線在本頁停留時每 30 秒刷新。" : "");
       if (Number(limit.value) > Number(limit.max)) limit.value = limit.max;
       byId("crypto-analysis-confirmations").hidden = isShioaji;
       byId("shioaji-analysis-confirmations").hidden = !isShioaji;
@@ -1081,6 +1098,17 @@
 
     const status = job && job.status ? job.status : "failed";
     currentJobStatus = status;
+    const hasResult = status === "completed" && job.result && !owner.abandoned;
+    if (!hasResult) {
+      currentQuery = null;
+      if (owner.request.provider === "kgi") {
+        const outcome = status === "cancelled" || owner.abandoned ? "查詢已取消" : "查詢未完成";
+        const login = job?.authentication_verified ? "凱基登入已通過" : "本次凱基登入尚未確認";
+        setText(byId("credential-status"), job?.error?.code === "auth"
+          ? "凱基登入或帳戶驗證未通過。請確認登入資料與 API 權限。"
+          : `${outcome}。${login}。`);
+      }
+    }
     const progressNode = byId("data-progress");
     if (progressNode) progressNode.hidden = true;
     if (owner.abandoned) {
@@ -1089,7 +1117,8 @@
       setJobBusy(false);
       setText(
         byId("data-job-status"),
-        status === "cancelled"
+        job?.error?.code === "worker_cleanup_failed" ? job.error.message
+          : status === "cancelled"
           ? "唯讀資料工作已取消，沒有採用部分結果。"
           : "唯讀資料工作已失去目前查詢的所有權；沒有採用回傳資料。"
       );
@@ -1097,7 +1126,7 @@
     }
 
     setJobBusy(false);
-    if (status === "completed" && job.result) {
+    if (hasResult) {
       if (job.provider === "kgi") recentKgiJob = job;
       renderDataset(job.result, job);
       return;
@@ -1109,9 +1138,6 @@
     const message = job && job.error && job.error.message
       ? job.error.message
       : "唯讀資料工作失敗；沒有採用部分結果。";
-    if (owner.request.provider === "kgi" && job?.error?.code === "auth") {
-      setText(byId("credential-status"), "凱基登入或帳戶驗證未通過。請確認登入資料與 API 權限。");
-    }
     setText(byId("data-job-status"), message);
     ui.showError(message);
   }
@@ -1141,9 +1167,7 @@
           const progressNode = byId("data-progress");
           if (owner.request.provider === "kgi") {
             if (progressNode) progressNode.removeAttribute("value");
-            setText(byId("data-job-status"), job.status === "cancel_requested"
-              ? "正在取消凱基查詢。"
-              : (KGI_STAGE_LABELS[progress.stage] || "正在等待凱基登入與查詢回覆。"));
+            setText(byId("data-job-status"), KGI_STAGE_LABELS[progress.stage] || "正在等待凱基登入與查詢回覆。");
             if (job.authentication_verified) {
               setText(byId("credential-status"), "凱基登入已通過，正在處理這次查詢。");
             }
@@ -1173,11 +1197,13 @@
     refreshTimer = null;
     let request;
     try {
-      request = buildRequest();
+      request = automatic ? publicRefreshRequest() : buildRequest();
     } catch (error) {
       if (!automatic) setText(byId("data-job-status"), error.message);
       return;
     }
+    if (!request) return;
+    const previousRecentJobId = recentKgiJob?.job_id;
     const immutableRequest = Object.freeze({
       ...request,
       query: Object.freeze({ ...request.query }),
@@ -1221,6 +1247,7 @@
         });
         return;
       }
+      if (owner.jobId !== previousRecentJobId) forgetRecentKgiJob(previousRecentJobId);
       if (closed || owner.abandoned || activeSync !== owner || owner.generation !== queryGeneration) {
         cancelOwnedSync(owner);
         if (!closed) pollOwnedSync(owner);
@@ -1259,12 +1286,20 @@
       use_saved: byId("credential-use-saved").checked,
     };
     if (!form.reportValidity()) return;
+    const previousRecentJobId = recentKgiJob?.job_id;
+    const generation = queryGeneration;
     setText(byId("credential-status"), "正在設定本機憑證參照……");
     try {
       const configured = await ui.post("/api/data-credentials", payload);
+      if (closed) return;
+      forgetRecentKgiJob(previousRecentJobId);
+      if (generation !== queryGeneration) return;
+      invalidateForInput("登入資料已更新，請再次讀取資料。");
       resetAccountChoices();
       const location = configured.remembered ? "Windows Credential Manager" : "本次程式記憶體";
-      setText(byId("credential-status"), `已設定到${location}；尚未驗證遠端登入，第一次唯讀查詢後才知道是否可讀。`);
+      setText(byId("credential-status"), configured.provider === "kgi"
+        ? "已設定本次凱基登入資料。按「讀取資料」驗證登入。"
+        : `已設定到${location}；尚未驗證遠端登入。`);
       suppressInvalidation = true;
       byId("data-provider").value = configured.provider;
       byId("credential-provider").value = configured.provider;
@@ -1284,14 +1319,19 @@
   }
 
   function updateSavedCredentialMode() {
-    const saved = byId("credential-use-saved").checked;
+    const isKgi = byId("data-provider").value === "kgi";
+    const useSaved = byId("credential-use-saved");
+    const remember = byId("credential-remember");
+    if (isKgi) useSaved.checked = false;
+    useSaved.disabled = isKgi;
+    const saved = useSaved.checked;
+    remember.disabled = isKgi || saved;
+    if (remember.disabled) remember.checked = false;
     byId("credential-key").disabled = saved;
     byId("credential-secret").disabled = saved;
-    byId("credential-remember").disabled = saved;
     if (saved) {
       byId("credential-key").value = "";
       byId("credential-secret").value = "";
-      byId("credential-remember").checked = false;
     }
   }
 
@@ -1422,6 +1462,9 @@
       currentJobStatus = "cancel_requested";
       setJobBusy(true);
       setText(byId("data-job-status"), "正在取消唯讀資料工作……");
+      if (owner.request.provider === "kgi") {
+        setText(byId("credential-status"), "正在取消這次凱基查詢。");
+      }
       cancelOwnedSync(owner);
     });
     byId("data-export-json").addEventListener("click", () => exportDataset("json"));

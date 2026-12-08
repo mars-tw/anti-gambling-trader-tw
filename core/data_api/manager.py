@@ -12,6 +12,7 @@ import csv
 import io
 import json
 import re
+import secrets
 import sys
 import threading
 from importlib import metadata as importlib_metadata
@@ -49,6 +50,7 @@ _SAFE_ERROR_CODES = frozenset(
         "cancelled",
         "sdk_unavailable",
         "kgi_query_failed",
+        "kgi_account_attribution",
         "worker_cleanup_failed",
     }
 )
@@ -63,6 +65,7 @@ _ERROR_MESSAGES = {
     "cancelled": "唯讀資料工作已取消",
     "sdk_unavailable": "凱基 SDK 不可用；請從 Python 安裝環境使用相容版本。",
     "kgi_query_failed": "凱基查詢沒有取得有效回覆；請檢查連線與資料權限。",
+    "kgi_account_attribution": "凱基回報的帳號或分公司無法核對。這次資料未採用。",
     "worker_cleanup_failed": "凱基本機查詢暫存清理失敗。",
 }
 
@@ -274,6 +277,7 @@ class DataManager:
         self._job: dict[str, Any] | None = None
         self._worker: threading.Thread | None = None
         self._session_credentials: dict[tuple[str, str], CredentialPair] = {}
+        self._kgi_account_ref_key = secrets.token_hex(32)
         self._credential_values: set[str] = set()
         self._configured: dict[tuple[str, str], dict[str, Any]] = {}
         self._client_factory = client_factory or create_client
@@ -534,6 +538,7 @@ class DataManager:
                 deadline_seconds=45,
                 progress=progress,
                 stage=stage if provider == "kgi" else None,
+                kgi_account_ref_key=self._kgi_account_ref_key if provider == "kgi" else None,
             )
             client = self._client_factory(
                 provider,
@@ -542,6 +547,8 @@ class DataManager:
             )
             with self._lock:
                 credential_values = tuple(self._credential_values)
+            if provider == "kgi":
+                credential_values += (self._kgi_account_ref_key,)
             dataset = _bounded_dataset(
                 client.fetch(kind, query, context),
                 provider,
@@ -584,7 +591,7 @@ class DataManager:
                 # is a source restriction, not a prompt to supply a private
                 # credential or try another host.
                 code = "source_restricted"
-            if cancel.is_set():
+            if cancel.is_set() and code != "worker_cleanup_failed":
                 code = "cancelled"
             with self._lock:
                 job = self._job
@@ -596,6 +603,8 @@ class DataManager:
                     job["status"] = "cancelled" if code == "cancelled" else "failed"
                     job["result"] = None
                     job["error"] = code
+                    if code == "auth":
+                        job["authentication_verified"] = False
         finally:
             # DataManager's commit is complete before the UI callback obtains
             # its own state lock and releases the shared operation gate.
@@ -675,6 +684,13 @@ class DataManager:
         export_format = format.strip().lower()
         provider = str(dataset.get("provider") or "api")
         kind = str(dataset.get("kind") or "data")
+        if provider == "kgi":
+            # Account choices belong to the session, outside the downloadable report.
+            summary = dataset.get("summary")
+            if isinstance(summary, dict) and "accounts" in summary:
+                dataset = {**dataset, "summary": {
+                    key: value for key, value in summary.items() if key != "accounts"
+                }}
         with self._lock:
             revision = self._job.get("revision") if self._job is not None else 0
         stem = f"{provider}-{kind}-r{revision}"

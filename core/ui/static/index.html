@@ -317,7 +317,7 @@
             <summary>設定本機查詢憑證</summary>
             <form id="data-credentials-form" class="ledger-form" autocomplete="off" novalidate>
               <fieldset>
-                <legend>本機唯讀憑證</legend>
+                <legend id="credential-legend">本機唯讀憑證</legend>
                 <div class="field-grid">
                   <label>資料來源（跟隨上方資料來源）
                     <select id="credential-provider" name="provider" disabled>
@@ -339,8 +339,8 @@
                 </div>
                 <label class="check-row"><input id="credential-use-saved" name="use_saved" type="checkbox">使用已儲存的本機憑證</label>
                 <label class="check-row"><input id="credential-remember" name="remember" type="checkbox">記住在 Windows 憑證管理員</label>
-                <p class="field-hint">未勾「記住」時只留在本次程式記憶體；結束工作階段會清除參照。Windows 可攜版已隨附 Shioaji 1.7.7 SDK；從原始碼執行且未偵測到 SDK 時才需要安裝相容版本。</p>
-                <button class="primary-button" type="submit">設定本次唯讀憑證</button>
+                <p id="credential-hint" class="field-hint">未勾「記住」時只留在本次程式記憶體。結束工作階段會清除參照。</p>
+                <button id="credential-submit" class="primary-button" type="submit">設定本次唯讀憑證</button>
                 <p id="credential-status" class="api-inline-status" role="status" aria-live="polite">尚未設定；公開加密 K 線不需要憑證。</p>
               </fieldset>
             </form>

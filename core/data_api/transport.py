@@ -109,6 +109,7 @@ _USER_MESSAGES = {
     "cancelled": "已取消",
     "sdk_unavailable": "凱基 SDK 不可用",
     "kgi_query_failed": "凱基查詢未取得有效回覆",
+    "kgi_account_attribution": "凱基回報的帳號或分公司無法核對",
     "kgi_report_range": "凱基歷史損益／對帳單次最多查 31 天（含起訖日）",
     "worker_cleanup_failed": "本機查詢暫存清理失敗",
 }

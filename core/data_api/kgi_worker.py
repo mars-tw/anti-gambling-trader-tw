@@ -28,6 +28,7 @@ SDK_VERSION = "2.1.4"
 DAILY_TABLE = "還原日K價量資料(個股、ETF、大盤)-單檔股票多個區間"
 _TAIPEI = timezone(timedelta(hours=8))
 _IDENTIFIER = re.compile(r"[A-Za-z0-9]{1,24}", re.ASCII)
+_ACCOUNT_REF_KEY = re.compile(r"[0-9a-f]{64}", re.ASCII)
 _CURRENCY = re.compile(r"[A-Z]{3}", re.ASCII)
 _MONEY_FIELDS = {
     "PRICE": "price", "COST": "cost", "SFCOST": "custom_cost",
@@ -152,7 +153,7 @@ def _records(frame: Any) -> list[Mapping[str, Any]]:
     return rows
 
 
-def _accounts(api: Any, password: str) -> tuple[list[dict[str, str]], dict[str, tuple[str, str]]]:
+def _accounts(api: Any, ref_key: bytes) -> tuple[list[dict[str, str]], dict[str, tuple[str, str]]]:
     show_account = getattr(api, "show_account", None)
     if not callable(show_account):
         raise _WorkerFailure("auth")
@@ -166,7 +167,7 @@ def _accounts(api: Any, password: str) -> tuple[list[dict[str, str]], dict[str, 
             continue
         number, broker = _identifier(row.get("account")), _identifier(row.get("broker_id"))
         identity = f"kgi-stock:{broker}:{number}".encode("utf-8")
-        ref = "acct_" + hmac.digest(password.encode("utf-8"), identity, hashlib.sha256).hex()[:24]
+        ref = "acct_" + hmac.digest(ref_key, identity, hashlib.sha256).hex()[:24]
         if ref in by_ref:
             continue
         by_ref[ref] = (number, broker)
@@ -318,11 +319,22 @@ def _fetch_realizations(facade: Any, query: dict[str, Any], report_stage: Callab
     }
 
 
-def _fetch_inventory(facade: Any, query: dict[str, Any]) -> tuple:
+def _verify_report_account(raw: Mapping[str, Any], selected: tuple[str, str], broker_field: str) -> None:
+    fields = (raw.get("Account"), raw.get(broker_field))
+    try:
+        identity = tuple(_identifier(str(value) if type(value) is int else value) for value in fields)
+    except ValueError:
+        raise _WorkerFailure("kgi_account_attribution") from None
+    if identity != selected:
+        raise _WorkerFailure("kgi_account_attribution")
+
+
+def _fetch_inventory(facade: Any, query: dict[str, Any], selected: tuple[str, str]) -> tuple:
     source = _records(facade.InventorySum("B"))
     positions = []
     rejected = 0
     for raw in source:
+        _verify_report_account(raw, selected, "BrokerID")
         try:
             symbol = _identifier(raw.get("Symbol"))
             if query.get("symbol") and query["symbol"] != symbol:
@@ -336,11 +348,12 @@ def _fetch_inventory(facade: Any, query: dict[str, Any]) -> tuple:
     return positions, len(source), rejected, False, {}
 
 
-def _fetch_executions(facade: Any) -> tuple:
+def _fetch_executions(facade: Any, selected: tuple[str, str]) -> tuple:
     source = _records(facade.ExecReport())
     rows = []
     rejected = 0
     for raw in source:
+        _verify_report_account(raw, selected, "BrokerId")
         try:
             day = _day(raw.get("TradeDate"))
             reported_time = raw.get("ReportTimeN") or raw.get("ReportTime")
@@ -429,6 +442,9 @@ def handle_request(request: Any, *, sdk_module: Any = None,
     api = None
     try:
         captured_ms, person_id, password = _validate_request_envelope(request)
+        ref_key = request.get("account_ref_key")
+        if not isinstance(ref_key, str) or not _ACCOUNT_REF_KEY.fullmatch(ref_key):
+            raise _WorkerFailure("invalid_response")
         kind = request.get("kind")
         query = validate_query("kgi", "fills" if kind == "realizations" else kind, request.get("query"))
         if query.get("end_ms", captured_ms) > captured_ms + 60_000:
@@ -440,7 +456,7 @@ def handle_request(request: Any, *, sdk_module: Any = None,
         except Exception:
             raise _WorkerFailure("auth") from None
         report_stage("discovering_accounts")
-        descriptors, by_ref = _accounts(api, password)
+        descriptors, by_ref = _accounts(api, bytes.fromhex(ref_key))
         if not descriptors:
             raise _WorkerFailure("auth")
 
@@ -463,11 +479,11 @@ def handle_request(request: Any, *, sdk_module: Any = None,
                     rows, raw_count, rejected, truncated, summary = _fetch_realizations(facade, query, report_stage)
                 elif kind == "executions":
                     report_stage("reading_executions")
-                    rows, raw_count, rejected, truncated, summary = _fetch_executions(facade)
+                    rows, raw_count, rejected, truncated, summary = _fetch_executions(facade, selected)
                     reasons.append("kgi_execution_session_scope")
                 else:
                     report_stage("reading_inventory")
-                    rows, raw_count, rejected, truncated, summary = _fetch_inventory(facade, query)
+                    rows, raw_count, rejected, truncated, summary = _fetch_inventory(facade, query, selected)
                 summary["selected_account"] = next(
                     account["label"] for account in descriptors if by_ref[account["ref"]] == selected
                 )

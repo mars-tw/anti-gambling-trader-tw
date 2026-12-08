@@ -6,6 +6,7 @@ import json
 import math
 import os
 from pathlib import Path
+import secrets
 import shutil
 import stat
 import subprocess
@@ -291,7 +292,7 @@ def _cleanup_owned_temp(path: Path) -> bool:
             0x0003,
             f"{resolved}\0\0",
             None,
-            0x0040 | 0x0010 | 0x0004 | 0x0400,
+            0x0010 | 0x0004 | 0x0400,
             False,
             None,
             None,
@@ -390,6 +391,7 @@ class _OwnedSDKDataClient:
             raise ValueError("clock")
         self._clock = clock
         self._environment = _worker_environment(environment)
+        self._kgi_account_ref_key = secrets.token_hex(32) if self.provider == "kgi" else None
 
     def fetch(self, kind: str, query: Mapping[str, Any], context: SyncContext) -> dict[str, Any]:
         context.check()
@@ -413,6 +415,8 @@ class _OwnedSDKDataClient:
             "request_capabilities": capabilities,
             "credentials": {"api_key": api_key, "api_secret": api_secret},
         }
+        if self.provider == "kgi":
+            request["account_ref_key"] = context.kgi_account_ref_key or self._kgi_account_ref_key
         expected_kind = "realizations" if kind in {"fills", "realizations"} else kind
         result = self._invoke(request, context)
         self._validate_dataset(result, expected_kind, validated, api_key, api_secret)
@@ -500,7 +504,8 @@ class _OwnedSDKDataClient:
                 cwd=str(runtime_dir),
             )
         except (OSError, ValueError):
-            _cleanup_owned_temp(runtime_dir)
+            if not _cleanup_owned_temp(runtime_dir) and self.provider == "kgi":
+                raise DataAPIError("worker_cleanup_failed") from None
             raise DataAPIError("network") from None
 
         pending_input = payload

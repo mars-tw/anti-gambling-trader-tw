@@ -557,6 +557,7 @@ class UIService:
             "cancelled": "唯讀資料工作已取消",
             "sdk_unavailable": "凱基 SDK 不可用；請從 Python 安裝環境使用相容版本。",
             "kgi_query_failed": "凱基查詢沒有取得有效回覆；請檢查連線與資料權限。",
+            "kgi_account_attribution": "凱基回報的帳號或分公司無法核對。這次資料未採用。",
             "kgi_report_range": "凱基歷史損益／對帳單次最多查 31 天（含起訖日）。請縮短日期區間。",
             "worker_cleanup_failed": "凱基本機查詢暫存清理失敗。",
         }

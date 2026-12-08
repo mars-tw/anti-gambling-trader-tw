@@ -6,6 +6,7 @@ import json
 from pathlib import Path, PurePosixPath
 import subprocess
 import sys
+import threading
 import time
 
 import pytest
@@ -18,11 +19,13 @@ from core.data_api.normalization import normalize_closed_dataset
 from core.data_api.shioaji import KGIDataClient
 from core.data_api.transport import DataAPIError
 from core.scaffold.generator import ScaffoldOptions, write_project
+from core.scaffold.templates import data_feed_py
 
 PERSON = "fixture-person"
 PASSWORD = "fixture-secret-012345"
 ACCOUNT = "1265432"
 BRANCH = "9280"
+REF_KEY = "42" * 32
 CAPTURED = int(datetime(2026, 6, 10, tzinfo=timezone.utc).timestamp() * 1000)
 START = int(datetime(2026, 6, 7, 16, tzinfo=timezone.utc).timestamp() * 1000)
 END = int(datetime(2026, 6, 9, 15, 59, tzinfo=timezone.utc).timestamp() * 1000)
@@ -75,13 +78,14 @@ class Broker:
 
     def InventorySum(self, unit):
         self.calls.append(("inventory", unit))
-        return Frame([dict(Symbol="0050", CURRENCY="TWD", NETQTY0="1000", NETQTY9="75", Account=ACCOUNT)])
+        return Frame([dict(Symbol="0050", CURRENCY="TWD", NETQTY0="1000", NETQTY9="75",
+                           Account=ACCOUNT, BrokerID=BRANCH)])
 
     def ExecReport(self):
         self.calls.append("executions")
         return Frame([dict(TradeDate="20260608", ReportTimeN="091103123456", StockID="0050", Side="B",
                            MarketNoN="00001238", OrderNo="V123", OrdLot="4",
-                           Price="37.1", DealQty="19", Account=ACCOUNT)])
+                            Price="37.1", DealQty="19", Account=ACCOUNT, BrokerId=BRANCH)])
 
     def get(self, table, symbol):
         self.calls.append(("data", table, symbol))
@@ -102,6 +106,7 @@ def request(kind="fills", **query):
         "captured_at_ms": CAPTURED,
         "request_capabilities": {"read_only": True, "allow_orders": False},
         "credentials": {"api_key": PERSON, "api_secret": PASSWORD},
+        "account_ref_key": REF_KEY,
         "query": {**base, **query},
     }
 
@@ -238,6 +243,91 @@ def _popen_factory(sdk, commands):
     return factory
 
 
+def _finish_job(manager, job):
+    deadline = time.monotonic() + 8
+    state = manager.status(job["job_id"])
+    while state["status"] == "running" and time.monotonic() < deadline:
+        time.sleep(0.01)
+        state = manager.status(job["job_id"])
+    return state
+
+
+@pytest.mark.parametrize(("kind", "method", "branch_field"), [
+    ("account", "InventorySum", "BrokerID"),
+    ("executions", "ExecReport", "BrokerId"),
+])
+def test_report_requires_account_and_branch_attribution(kind, method, branch_field):
+    sdk = Broker()
+    original = getattr(sdk, method)("B") if kind == "account" else getattr(sdk, method)()
+    # DataFrame values may be padded text or integer identifiers.
+    original[0]["Account"] = f" {ACCOUNT} "
+    original[0][branch_field] = int(BRANCH)
+    setattr(sdk, method, lambda *args: original)
+    accepted = handle_request(request(kind), sdk_module=sdk)
+    assert accepted["ok"] is True
+    assert len(accepted["result"]["rows"]) == 1
+    original.append({**original[0], "Account": "2468135"})
+    assert handle_request(request(kind), sdk_module=sdk)["error"]["code"] == "kgi_account_attribution"
+    original.pop()
+    original[0][branch_field] = "9999"
+    assert handle_request(request(kind), sdk_module=sdk)["error"]["code"] == "kgi_account_attribution"
+    original[0].pop(branch_field)
+    assert handle_request(request(kind), sdk_module=sdk)["error"]["code"] == "kgi_account_attribution"
+
+
+def test_account_references_stay_in_the_session_and_out_of_exports():
+    sdk = Broker()
+    sdk.accounts.append({"account": "2468135", "broker_id": BRANCH, "account_flag": "證券"})
+
+    def factory(provider, *, transport, credentials):
+        return KGIDataClient(credentials=credentials, popen_factory=_popen_factory(sdk, []))
+
+    managers = [DataManager(client_factory=factory), DataManager(client_factory=factory)]
+    refs = []
+    try:
+        for manager in managers:
+            manager.configure_credentials("kgi", api_key=PERSON, api_secret=PASSWORD)
+            query = request()["query"]
+            selection = _finish_job(manager, manager.start("kgi", "fills", query))
+            assert selection["status"] == "completed"
+            accounts = selection["result"]["summary"]["accounts"]
+            ref = accounts[0]["ref"]
+            refs.append(ref)
+            for export_format in ("json", "csv"):
+                _, _, exported = manager.export(selection["job_id"], export_format)
+                assert all(account["ref"].encode() not in exported for account in accounts)
+            chosen = _finish_job(manager, manager.start("kgi", "fills", {**query, "account_ref": ref}))
+            assert chosen["status"] == "completed"
+            assert chosen["result"]["summary"]["accounts"][0]["ref"] == ref
+        assert refs[0] != refs[1]
+    finally:
+        for manager in managers:
+            manager.close()
+
+
+def test_cancelled_kgi_read_preserves_cleanup_failure():
+    entered = threading.Event()
+
+    class Reader:
+        def fetch(self, kind, query, context):
+            entered.set()
+            assert context.cancel_event.wait(3)
+            raise DataAPIError("worker_cleanup_failed")
+
+    manager = DataManager(client_factory=lambda *args, **kwargs: Reader())
+    try:
+        manager.configure_credentials("kgi", api_key=PERSON, api_secret=PASSWORD)
+        job = manager.start("kgi", "fills", request()["query"])
+        assert entered.wait(3)
+        manager.cancel(job["job_id"])
+        state = _finish_job(manager, job)
+        assert state["status"] == "failed"
+        assert state["error"]["code"] == "worker_cleanup_failed"
+        assert "result" not in state
+    finally:
+        manager.close()
+
+
 def test_kgi_through_manager_owned_client_and_exports():
     sdk = Broker()
     commands = []
@@ -252,11 +342,7 @@ def test_kgi_through_manager_owned_client_and_exports():
             manager.configure_credentials("kgi", api_key=PERSON, api_secret=PASSWORD, remember=True)
         manager.configure_credentials("kgi", api_key=PERSON, api_secret=PASSWORD)
         job = manager.start("kgi", "fills", request()["query"])
-        deadline = time.monotonic() + 8
-        state = manager.status(job["job_id"])
-        while state["status"] == "running" and time.monotonic() < deadline:
-            time.sleep(0.01)
-            state = manager.status(job["job_id"])
+        state = _finish_job(manager, job)
         assert state["status"] == "completed", state
         assert state["progress"]["stage"] == "reading_statement"
         assert state["authentication_verified"] is True
@@ -296,11 +382,7 @@ def test_exported_kgi_candles_replay_in_generated_project(tmp_path):
         manager.configure_credentials("kgi", api_key=PERSON, api_secret=PASSWORD)
         query = request("candles", symbol="0050", interval="1d")["query"]
         job = manager.start("kgi", "candles", query)
-        deadline = time.monotonic() + 8
-        state = manager.status(job["job_id"])
-        while state["status"] == "running" and time.monotonic() < deadline:
-            time.sleep(0.01)
-            state = manager.status(job["job_id"])
+        state = _finish_job(manager, job)
         assert state["status"] == "completed", state
         _, _, export = manager.export(job["job_id"], "json")
     finally:
@@ -338,6 +420,28 @@ def test_exported_kgi_candles_replay_in_generated_project(tmp_path):
                             capture_output=True, encoding="utf-8", timeout=15)
     assert result.returncode != 0
     assert "同日但價量不同" in result.stderr
+
+
+def test_replay_requires_usable_coverage_and_consistent_capture_day(tmp_path):
+    query = request("candles", symbol="0050", interval="1d")
+    dataset = handle_request(query, sdk_module=Broker())["result"]
+    loader = {}
+    exec(compile(data_feed_py(ScaffoldOptions()), "generated/data_feed.py", "exec"), loader)
+    load = loader["load_kgi_histories"]
+    first = tmp_path / "first.json"
+    second = tmp_path / "second.json"
+    first.write_text(json.dumps(dataset), encoding="utf-8")
+    for key, value in (("truncated", True), ("rejected_rows", 1)):
+        flagged = {**dataset, "coverage": {**dataset["coverage"], key: value}}
+        second.write_text(json.dumps(flagged), encoding="utf-8")
+        with pytest.raises(ValueError, match="已知截斷或拒收"):
+            load([second], ["0050"])
+
+    later = {**dataset, "captured_at": "2026-06-11T00:00:00Z", "rows": dataset["rows"][1:]}
+    first.write_text(json.dumps({**dataset, "rows": dataset["rows"][:1]}), encoding="utf-8")
+    second.write_text(json.dumps(later), encoding="utf-8")
+    with pytest.raises(ValueError, match="不同台北日期"):
+        load([first, second], ["0050"])
 
 
 def test_kgi_worker_stages_only_installed_distribution_files(tmp_path):

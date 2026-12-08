@@ -35,14 +35,15 @@ def readme(opts, chart_lib, broker_tmpl, discouraged: bool, verdict_headline: st
 
 1. 在反詐投資王的「API 資料」選「凱基 SuperPy 台股」及「K 線」。
 2. 查詢建立專案時指定的標的日 K，下載 JSON。要重播較長區間，可按日期分段下載。
-3. 在這個專案執行下列指令。多份匯出可重複指定 `--kgi-history`。
+3. 在這個專案執行下列指令。多份匯出可重複指定 `--kgi-history`。同一標的的分段資料請在同一台北日期匯出。
 
 ```bash
 python main.py --kgi-history "./kgi-daily.json"
 ```
 
 匯入器會檢查還原價格、交易日及標的。多檔回放的交易日序列須一致。相同的重疊資料會去重，
-同日價格或成交量衝突時會停止並提示。執行摘要列出資料區間及各來源檔案的 SHA-256。
+同日價格或成交量衝突，以及來源標記截斷或拒收資料時，會停止並提示。執行摘要列出資料區間、
+來源匯出日期及檔案的 SHA-256。匯出日期是用來避開跨日調整基準的限制，涵蓋度仍須核對。
 
 這個指令只讀本機匯出，用 PaperBroker 依範本的收盤價撮合假設模擬。請保留券商原始匯出，
 並自行確認期間涵蓋度。模擬輸出供策略研究使用。
@@ -420,6 +421,7 @@ def load_kgi_histories(paths, symbols):
             or len(set(symbols)) != len(symbols)):
         raise ValueError("回放須指定至少一個標的，且標的不可重複")
     by_symbol = {symbol: {} for symbol in symbols}
+    capture_days = {}
     sources = []
     for path in paths:
         try:
@@ -444,6 +446,22 @@ def load_kgi_histories(paths, symbols):
             raise ValueError("有匯出標的未列在專案設定的 symbols")
         if not isinstance(records, list) or not records:
             raise ValueError("日 K 匯出沒有可回放的資料列")
+        coverage = data.get("coverage")
+        if (not isinstance(coverage, dict) or type(coverage.get("truncated")) is not bool
+                or type(coverage.get("rejected_rows")) is not int or coverage["rejected_rows"] < 0):
+            raise ValueError("日 K 匯出缺少有效的涵蓋狀態")
+        if coverage["truncated"] or coverage["rejected_rows"]:
+            raise ValueError("日 K 匯出含已知截斷或拒收資料，請核對來源並重新匯出")
+        captured_at = data.get("captured_at")
+        try:
+            captured = datetime.fromisoformat(captured_at.replace("Z", "+00:00")) if isinstance(captured_at, str) else None
+        except ValueError:
+            captured = None
+        if captured is None or captured.utcoffset() is None:
+            raise ValueError("日 K 匯出缺少有效的擷取時間")
+        capture_day = captured.astimezone(_TAIPEI).date()
+        if capture_days.setdefault(symbol, capture_day) != capture_day:
+            raise ValueError(f"{symbol} 的分段日 K 來自不同台北日期，請在同日重新匯出以維持價格基準")
         bars = by_symbol[symbol]
         for row in records:
             candle = _kgi_candle(row)
@@ -451,7 +469,7 @@ def load_kgi_histories(paths, symbols):
             if when in bars and bars[when] != candle:
                 raise ValueError(f"{symbol} 有同日但價量不同的日 K，請核對匯出檔")
             bars[when] = candle
-        sources.append((symbol, len(records), sha256(raw).hexdigest()))
+        sources.append((symbol, capture_day, len(records), sha256(raw).hexdigest()))
     for symbol, bars in by_symbol.items():
         if not bars:
             raise ValueError(f"缺少 {symbol} 的凱基日 K 匯出")
@@ -647,8 +665,8 @@ def run(kgi_history=()):
         first = datetime.fromtimestamp(series[0]["time"], tz).date()
         last = datetime.fromtimestamp(series[-1]["time"], tz).date()
         print(f"凱基 SuperPy 還原日 K｜{{first}} 至 {{last}}｜每檔 {{len(series)}} 根已匯入 K 線")
-        for symbol, count, digest in sources:
-            print(f"  {{symbol}}｜來源列數 {{count}}｜SHA-256 {{digest}}")
+        for symbol, capture_day, count, digest in sources:
+            print(f"  {{symbol}}｜擷取日（台北）{{capture_day}}｜來源列數 {{count}}｜SHA-256 {{digest}}")
         chart_title += " · SuperPy 還原日 K 紙上回放"
     else:
         histories = {{sym: load_history(sym) for sym in symbols}}

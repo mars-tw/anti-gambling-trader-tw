@@ -45,6 +45,7 @@ _MAX_REQUEST_BYTES = 128 * 1024
 _SAFE_MESSAGES = {
     "sdk_unavailable": "凱基 SDK 不可用",
     "kgi_query_failed": "凱基查詢未取得有效回覆",
+    "kgi_account_attribution": "凱基回報的帳號或分公司無法核對",
     "auth": "認證失敗",
     "rate_limit": "請求過於頻繁",
     "timeout": "連線逾時",

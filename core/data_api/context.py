@@ -37,6 +37,7 @@ class SyncContext:
         progress: Optional[Callable[[int, int], None]] = None,
         now_ms: Optional[int] = None,
         stage: Optional[Callable[[str], None]] = None,
+        kgi_account_ref_key: Optional[str] = None,
     ) -> None:
         if (
             isinstance(deadline_seconds, bool)
@@ -63,6 +64,7 @@ class SyncContext:
         self.deadline_seconds = deadline
         self.progress = progress
         self.stage = stage
+        self.kgi_account_ref_key = kgi_account_ref_key
         self.now_ms = captured_now_ms
         self._started = time.monotonic()
         self._pages = 0

@@ -50,9 +50,14 @@ function fixture() {
       calls.push({ method: "POST", endpoint, payload });
       if (endpoint === "/api/data-sync") return syncReply ? syncReply.promise : { job_id: `job-${calls.length}`, status: "running" };
       if (endpoint === "/api/data-analyze") return analyzeReply ? analyzeReply.promise : { available: true, analysis: { id: "fresh" } };
+      if (endpoint === "/api/data-credentials") return { provider: payload.provider, profile: payload.profile, remembered: false };
       return { status: "running" };
     },
-    api: async (endpoint) => { calls.push({ method: "GET", endpoint }); return jobReply || { status: "cancelled" }; },
+    api: async (endpoint) => {
+      calls.push({ method: "GET", endpoint });
+      if (jobReply instanceof Error) throw jobReply;
+      return jobReply || { status: "cancelled" };
+    },
     invalidateAnalysis() {}, applyAnalysis(analysis) { applied.push(analysis); },
     showNotice() {}, showError() {}, getState() { return null; }, downloadArtifact: async () => {},
   };
@@ -84,7 +89,11 @@ function fixture() {
     event(type, detail) { for (const listener of events.get(type) || []) listener({ detail }); },
     change(id) { for (const listener of node(id).listeners.change || []) listener({ target: node(id) }); },
     click(id) { return Promise.all((node(id).listeners.click || []).map((listener) => listener({ target: node(id) }))); },
-    input(id) { for (const listener of node(id).listeners.input || []) listener({ target: node(id) }); },
+    input(id, target = id) { for (const listener of node(id).listeners.input || []) listener({ target: node(target) }); },
+    submit(id) {
+      return Promise.all((node(id).listeners.submit || [])
+        .map((listener) => listener({ currentTarget: node(id), preventDefault() {} })));
+    },
     async tick() { await Promise.resolve(); await Promise.resolve(); },
     async flushTimers() {
       for (const [id, callback] of [...timers]) { timers.delete(id); await callback(); }
@@ -176,13 +185,88 @@ test("KGI progress follows the broker phase and a fresh page can open the comple
     },
   };
   reopened.setJob(job);
+  reopened.audit.seed({ status: "failed", query: { provider: "binance", kind: "candles", query: { market: "spot" } } });
+  reopened.event("ui:section-change", { section: "api-data" });
   reopened.event("ui:state", { state: { data_api: { job } } });
   assert.equal(reopened.node("data-kgi-recent").hidden, false);
   await reopened.click("data-kgi-recent");
   assert.equal(reopened.calls.length, 1);
   assert.equal(reopened.calls[0].method, "GET");
+  assert.equal(reopened.timers.size, 0);
   assert.equal(reopened.node("data-result").hidden, false);
   assert.match(reopened.node("data-job-status").textContent, /已實現損益 1 筆，對帳單 3 筆，有 1 組損益差額/);
+});
+
+test("automatic refresh keeps the completed public query independent of the form", async () => {
+  const f = fixture();
+  const original = { provider: "binance", kind: "candles", profile: "default",
+    query: { market: "spot", symbol: "BTCUSDT", interval: "1h" } };
+  f.audit.seed({ status: "completed", query: original,
+    dataset: { provider: "binance", kind: "candles", timezone: "UTC" } });
+  f.event("ui:section-change", { section: "api-data" });
+  f.node("data-provider").value = "kgi";
+  await f.flushTimers();
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.calls[0].endpoint, "/api/data-sync");
+  assert.deepEqual({ ...f.calls[0].payload.query }, original.query);
+  assert.equal(f.calls[0].payload.provider, "binance");
+});
+
+test("saved credential controls follow the active provider", () => {
+  const f = fixture();
+  const saved = f.node("credential-use-saved");
+  saved.checked = true;
+  f.input("data-credentials-form", "credential-use-saved");
+  f.change("data-kind");
+  assert.equal(f.node("credential-remember").disabled, true);
+  assert.equal(f.node("credential-key").disabled, true);
+  f.click("data-kgi-history");
+  assert.equal(saved.checked, false);
+  assert.equal(saved.disabled, true);
+  assert.equal(f.node("credential-key").disabled, false);
+  assert.equal(f.node("credential-secret").disabled, false);
+  assert.equal(f.node("credential-submit").textContent, "設定本次凱基登入資料");
+});
+
+test("recent result action follows server job replacement and credential changes", async () => {
+  const recent = { job_id: "2".repeat(32), provider: "kgi", status: "completed" };
+  const setup = () => {
+    const state = fixture();
+    state.event("ui:state", { state: { data_api: { job: recent } } });
+    assert.equal(state.node("data-kgi-recent").hidden, false);
+    return state;
+  };
+
+  const replacement = setup();
+  await replacement.audit.startSync();
+  await replacement.flushTimers();
+  assert.equal(replacement.node("data-kgi-recent").hidden, true);
+
+  const reconfigured = setup();
+  await reconfigured.submit("data-credentials-form");
+  assert.equal(reconfigured.node("data-kgi-recent").hidden, true);
+
+  const expired = setup();
+  expired.setJob(Object.assign(new Error("已失效"), { status: 404 }));
+  await expired.click("data-kgi-recent");
+  assert.equal(expired.node("data-kgi-recent").hidden, true);
+});
+
+test("KGI cancellation and post-login failure settle the credential message", async () => {
+  const cancelled = fixture();
+  cancelled.click("data-kgi-history");
+  await cancelled.audit.startSync();
+  await cancelled.click("data-cancel");
+  await cancelled.flushTimers();
+  assert.match(cancelled.node("credential-status").textContent, /已取消/);
+
+  const failed = fixture();
+  failed.click("data-kgi-history");
+  failed.setJob({ status: "failed", authentication_verified: true,
+    error: { code: "kgi_query_failed", message: "券商未回覆明細" } });
+  await failed.audit.startSync();
+  await failed.flushTimers();
+  assert.match(failed.node("credential-status").textContent, /未完成.*登入已通過/);
 });
 
 test("navigation cancels an owned job, settles it, and permits a new sync", async () => {
