@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import subprocess
 import os
 from dataclasses import dataclass
@@ -15,6 +16,30 @@ from core.data_api.shioaji import ShioajiDataClient
 from core.data_api.shioaji import _cleanup_owned_temp, _new_owned_temp
 from core.data_api.shioaji_worker import PROTOCOL, _sdk_info, _timestamp_ms, handle_request
 from core.data_api.transport import DataAPIError
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows shell API flags")
+def test_windows_sdk_cleanup_does_not_request_recycle_bin(monkeypatch, tmp_path):
+    from core.data_api import shioaji
+
+    owned = tmp_path / "sdk-worker"
+    owned.mkdir()
+    monkeypatch.setattr(shioaji.tempfile, "gettempdir", lambda: str(tmp_path))
+    seen = []
+
+    def delete(pointer):
+        operation = pointer._obj
+        seen.append((operation.wFunc, operation.fFlags))
+        return 0
+
+    original = ctypes.WinDLL
+    monkeypatch.setattr(ctypes, "WinDLL",
+                        lambda name, **kwargs: SimpleNamespace(SHFileOperationW=delete)
+                        if name == "shell32" else original(name, **kwargs))
+    # The stub leaves the folder in place. A zero shell status alone is not cleanup success.
+    assert _cleanup_owned_temp(owned) is False
+    assert seen and seen[0][0] == 0x0003
+    assert not seen[0][1] & 0x0040
 
 # 2026-05-18 Taipei wall clock.  ``ts`` labels the END of the source minute,
 # so the 09:01 label is the bar that OPENS at 09:00.

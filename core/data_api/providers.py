@@ -37,7 +37,7 @@ def create_client(
     transport: ReadOnlyHTTPTransport | None = None,
     credentials: Any = None,
 ) -> Any:
-    """Create one of the three bounded, read-only data clients."""
+    """Create a bounded, read-only data client."""
 
     if provider == "pionex":
         from core.data_api.pionex import PionexDataClient
@@ -51,6 +51,10 @@ def create_client(
         from core.data_api.shioaji import ShioajiDataClient
 
         return ShioajiDataClient(credentials=credentials)
+    if provider == "kgi":
+        from core.data_api.shioaji import KGIDataClient
+
+        return KGIDataClient(credentials=credentials)
     raise ValueError("provider")
 
 

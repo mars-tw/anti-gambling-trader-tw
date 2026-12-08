@@ -12,6 +12,8 @@ import csv
 import io
 import json
 import re
+import secrets
+import sys
 import threading
 from importlib import metadata as importlib_metadata
 from importlib.util import find_spec
@@ -23,15 +25,15 @@ from core.data_api.credentials import (
     CredentialPair,
     SystemCredentialVault,
 )
-from core.data_api.models import validate_query
+from core.data_api.models import PROVIDERS, validate_query
 from core.data_api.normalization import normalize_closed_dataset
 from core.data_api.providers import create_client
 from core.data_api.transport import DataAPIError
 
 
-_PROVIDERS = frozenset({"pionex", "binance", "shioaji"})
+_PROVIDERS = PROVIDERS
 _PRIVATE_KINDS = frozenset({"fills", "account"})
-_DATASET_KINDS = frozenset({"candles", "fills", "account", "realizations"})
+_DATASET_KINDS = frozenset({"candles", "fills", "account", "realizations", "executions"})
 _PROFILE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 _JOB_ID = re.compile(r"^[0-9a-f]{32}$")
 _MAX_DATASET_BYTES = 4 * 1024 * 1024
@@ -46,6 +48,11 @@ _SAFE_ERROR_CODES = frozenset(
         "invalid_response",
         "oversize",
         "cancelled",
+        "sdk_unavailable",
+        "kgi_query_failed",
+        "kgi_account_attribution",
+        "kgi_account_labels_ambiguous",
+        "worker_cleanup_failed",
     }
 )
 _ERROR_MESSAGES = {
@@ -57,6 +64,11 @@ _ERROR_MESSAGES = {
     "invalid_response": "資料來源回應格式無法安全採用",
     "oversize": "資料超過本機工作階段的 4MiB 上限",
     "cancelled": "唯讀資料工作已取消",
+    "sdk_unavailable": "凱基 SDK 不可用；請從 Python 安裝環境使用相容版本。",
+    "kgi_query_failed": "凱基查詢沒有取得有效回覆；請檢查連線與資料權限。",
+    "kgi_account_attribution": "凱基回報的帳號或分公司無法核對。這次資料未採用。",
+    "kgi_account_labels_ambiguous": "有凱基帳戶的分公司與遮罩尾碼相同，工作台無法安全區分。請使用券商帳務工具查詢。",
+    "worker_cleanup_failed": "凱基本機查詢暫存清理失敗。",
 }
 
 # Short placeholders are common in tests and ordinary dataset values.  They
@@ -89,6 +101,18 @@ def _provider(value: Any) -> str:
     if not isinstance(value, str) or value.strip().lower() not in _PROVIDERS:
         raise DataAPIError("invalid_response", status=400)
     return value.strip().lower()
+
+
+def _kgi_sdk_capability() -> dict[str, Any]:
+    if getattr(sys, "frozen", False):
+        return {"available": False, "version": None, "portable": True}
+    try:
+        version = importlib_metadata.version("kgisuperpy")
+    except importlib_metadata.PackageNotFoundError:
+        version = None
+    from core.data_api.kgi_worker import SDK_VERSION
+
+    return {"available": version == SDK_VERSION, "version": version, "portable": False}
 
 
 def _profile(value: Any) -> str:
@@ -255,6 +279,7 @@ class DataManager:
         self._job: dict[str, Any] | None = None
         self._worker: threading.Thread | None = None
         self._session_credentials: dict[tuple[str, str], CredentialPair] = {}
+        self._kgi_account_ref_key = secrets.token_hex(32)
         self._credential_values: set[str] = set()
         self._configured: dict[tuple[str, str], dict[str, Any]] = {}
         self._client_factory = client_factory or create_client
@@ -282,6 +307,8 @@ class DataManager:
         provider_name = _provider(provider)
         profile_name = _profile(profile)
         if type(remember) is not bool or type(use_saved) is not bool:
+            raise DataAPIError("auth", status=400)
+        if provider_name == "kgi" and (remember or use_saved):
             raise DataAPIError("auth", status=400)
         with self._lock:
             if self._closed or self._closing:
@@ -369,9 +396,11 @@ class DataManager:
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
             return {
-                "providers": ["pionex", "binance", "shioaji"],
+                "providers": ["pionex", "binance", "shioaji", "kgi"],
                 "persistent_vault_available": self._vault is not None,
-                "capabilities": {"shioaji_sdk": _shioaji_sdk_capability()},
+                "capabilities": {
+                    "shioaji_sdk": _shioaji_sdk_capability(), "kgi_sdk": _kgi_sdk_capability(),
+                },
                 "configured": [
                     dict(value)
                     for _, value in sorted(self._configured.items(), key=lambda item: item[0])
@@ -382,7 +411,7 @@ class DataManager:
     def _credentials_for(
         self, provider: str, kind: str, profile: str
     ) -> CredentialPair | None:
-        if provider not in {"shioaji"} and kind not in _PRIVATE_KINDS:
+        if provider not in {"shioaji", "kgi"} and kind not in _PRIVATE_KINDS:
             return None
         pair = self._session_credentials.get((provider, profile))
         if pair is None:
@@ -408,6 +437,9 @@ class DataManager:
             validated_query = validate_query(provider_name, kind_name, dict(query))
         except DataAPIError:
             raise
+        except ValueError as error:
+            code = "kgi_report_range" if error.args == ("invalid_kgi_report_range",) else "invalid_response"
+            raise DataAPIError(code, status=400) from None
         except Exception:
             raise DataAPIError("invalid_response", status=400) from None
         if not isinstance(validated_query, dict):
@@ -436,6 +468,8 @@ class DataManager:
                 "error": None,
                 "cancel": cancel,
             }
+            if provider_name == "kgi":
+                job["progress"]["stage"] = "preparing"
             self._job = job
             worker = threading.Thread(
                 target=self._run,
@@ -486,16 +520,27 @@ class DataManager:
                     and job.get("job_id") == job_id
                     and job.get("revision") == revision
                 ):
-                    job["progress"] = {
+                    job["progress"].update({
                         "pages": max(0, int(pages)),
                         "records": max(0, int(records)),
-                    }
+                    })
+
+        def stage(value: str) -> None:
+            with self._lock:
+                job = self._job
+                if job is None or job["job_id"] != job_id or job["revision"] != revision or cancel.is_set():
+                    return
+                job["progress"]["stage"] = value
+                if value not in {"signing_in", "discovering_accounts"}:
+                    job["authentication_verified"] = True
 
         try:
             context = SyncContext(
                 cancel_event=cancel,
                 deadline_seconds=45,
                 progress=progress,
+                stage=stage if provider == "kgi" else None,
+                kgi_account_ref_key=self._kgi_account_ref_key if provider == "kgi" else None,
             )
             client = self._client_factory(
                 provider,
@@ -504,6 +549,8 @@ class DataManager:
             )
             with self._lock:
                 credential_values = tuple(self._credential_values)
+            if provider == "kgi":
+                credential_values += (self._kgi_account_ref_key,)
             dataset = _bounded_dataset(
                 client.fetch(kind, query, context),
                 provider,
@@ -546,7 +593,7 @@ class DataManager:
                 # is a source restriction, not a prompt to supply a private
                 # credential or try another host.
                 code = "source_restricted"
-            if cancel.is_set():
+            if cancel.is_set() and code != "worker_cleanup_failed":
                 code = "cancelled"
             with self._lock:
                 job = self._job
@@ -558,6 +605,8 @@ class DataManager:
                     job["status"] = "cancelled" if code == "cancelled" else "failed"
                     job["result"] = None
                     job["error"] = code
+                    if code == "auth":
+                        job["authentication_verified"] = False
         finally:
             # DataManager's commit is complete before the UI callback obtains
             # its own state lock and releases the shared operation gate.
@@ -637,6 +686,13 @@ class DataManager:
         export_format = format.strip().lower()
         provider = str(dataset.get("provider") or "api")
         kind = str(dataset.get("kind") or "data")
+        if provider == "kgi":
+            # Account choices belong to the session, outside the downloadable report.
+            summary = dataset.get("summary")
+            if isinstance(summary, dict) and "accounts" in summary:
+                dataset = {**dataset, "summary": {
+                    key: value for key, value in summary.items() if key != "accounts"
+                }}
         with self._lock:
             revision = self._job.get("revision") if self._job is not None else 0
         stem = f"{provider}-{kind}-r{revision}"
@@ -675,6 +731,25 @@ class DataManager:
                     "message": "no records returned",
                 }
             ]
+        if provider == "kgi":
+            requested = dataset.get("requested", {})
+            summary = dataset.get("summary", {})
+            source_fields = {
+                "provider": provider, "kind": kind, "environment": "production",
+                "selected_account": summary.get("selected_account"),
+                "requested_start_ms": requested.get("start_ms"),
+                "requested_end_ms": requested.get("end_ms"),
+                "source_coverage": "unverified",
+                "reconciliation_status": summary.get("reconciliation", {}).get("status"),
+            }
+            if kind == "candles":
+                source_fields.update(
+                    symbol=dataset.get("symbol"),
+                    price_basis=summary.get("price_basis"),
+                    volume_basis=summary.get("volume_basis"),
+                )
+            rows = [{**row, **source_fields} for row in rows]
+            fieldnames = list(dict.fromkeys([*fieldnames, *source_fields]))
         output = io.StringIO(newline="")
         writer = csv.DictWriter(output, fieldnames=fieldnames, extrasaction="ignore")
         writer.writeheader()

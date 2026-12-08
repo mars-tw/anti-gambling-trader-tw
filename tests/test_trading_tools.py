@@ -768,6 +768,13 @@ def test_generated_live_runtime_requires_all_stage_safety_gates():
     assert live_probe.confirmed_with is True
     assert live_probe.connect_calls == 0
 
+    kgi_replay_probe = LiveRunProbe()
+    namespace["build_broker"] = lambda config: kgi_replay_probe
+    with pytest.raises(SystemExit, match="歷史／示範 K 線"):
+        namespace["run"](["kgi-daily.json"])
+    assert kgi_replay_probe.confirmed_with is None
+    assert kgi_replay_probe.connect_calls == 0
+
 
 def test_generated_live_runtime_yaml_parse_failure_is_fail_closed(tmp_path):
     """破損 YAML 要退回禁止 live 的安全預設,不能留下半解析設定。"""

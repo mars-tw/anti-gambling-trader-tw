@@ -148,13 +148,13 @@ class FubonBroker(BrokerAdapter):
 # ── 凱基 KGI SUPER PY(凱基證券)────────────────────────────
 _KGI = BrokerTemplate(
     key="kgi",
-    name="凱基 KGI SUPER PY(凱基證券,台股+美股,功能最全)",
+    name="凱基 KGI SUPER PY（程式範本）",
     market="tw_stock",
     sdk_install="pip install kgisuperpy",
     notes=(
         "需為凱基證券客戶並申請 API。KGI SUPER PY 同時支援台股與美股的"
-        "交易/帳務/即時行情/回測。請依官方文件確認登入與憑證流程,"
-        "測試先用模擬模式。"
+        "交易、帳務、行情與回測能力依市場和權限而異。"
+        "本範本需自行實作連線；工作台另有台股唯讀查詢。"
     ),
     code=f'''"""凱基 KGI SUPER PY 券商連接器(範例框架 — 請依官方文件填入實作)。"""
 
@@ -174,8 +174,9 @@ class KGIBroker(BrokerAdapter):
     def connect(self) -> None:
         # TODO: 依 KGI SUPER PY 官方文件初始化並登入,例如:
         #   import kgisuperpy as kgi          # 介面以官方為準
-        #   self.api = kgi.SuperPy(simulation=self.simulation)
-        #   self.api.login(self.account, self.password)
+        #   self.api = kgi.login(person_id, person_pwd, simulation=self.simulation)
+        #   self.api.set_Account(securities_account)
+        # 登入身分證字號與證券交易帳號是不同欄位，先用 show_account() 核對。
         raise NotImplementedError("請依凱基 KGI SUPER PY 官方文件實作 connect()")
 
     def get_account(self) -> AccountInfo:

@@ -26,10 +26,11 @@ pip install -e ".[desktop,excel]"
 anti-gambling-trader ui --mode desktop
 ```
 
-To read Shioaji Taiwan stock/futures data from a source installation, install the pinned SDK extra:
+For brokerage data in a source installation, install the optional SDK for the provider:
 
 ```bash
 pip install -e ".[data-api]"  # shioaji==1.7.7; public Pionex/Binance candles need no SDK or key
+pip install -e ".[kgi]"       # KGI SuperPy Taiwan equity research in a Python installation
 ```
 
 If the desktop renderer is unavailable, use `--mode browser`. Both modes bind only to
@@ -95,6 +96,9 @@ exports do not. Broker/API paths explicitly connect to their external services.
 > real automation, you must connect the broker API and live-data runner and preserve all four safety
 > checks. The generated historical runner never submits live orders; a live adapter can submit only
 > after you provide the keys, implement a live runner and explicitly unlock it.
+
+Taiwan equity paper projects can replay adjusted daily bars exported from the KGI SuperPy workspace.
+See the [KGI paper replay instructions](docs/kgi-superpy.md#在紙上專案回放同一份行情).
 
 **TL;DR** — An honest, open-source (MIT) trading-performance analyzer for
 Taiwan securities and derivatives, US stocks, crypto and forex. It uses expectancy, significance tests (t-test +

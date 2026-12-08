@@ -12,6 +12,11 @@ MAX_DEADLINE_SECONDS = 45.0
 MAX_PAGES = 20
 MAX_RETURNED_ROWS = 5000
 _SLEEP_QUANTUM_SECONDS = 0.05
+KGI_QUERY_STAGE_FILE = ".kgi-query-stage"
+KGI_QUERY_STAGES = frozenset({
+    "signing_in", "discovering_accounts", "selecting_account", "reading_realizations",
+    "reading_statement", "reading_inventory", "reading_executions", "reading_candles",
+})
 
 
 def _is_int(value: Any) -> bool:
@@ -31,6 +36,8 @@ class SyncContext:
         deadline_seconds: float = 45,
         progress: Optional[Callable[[int, int], None]] = None,
         now_ms: Optional[int] = None,
+        stage: Optional[Callable[[str], None]] = None,
+        kgi_account_ref_key: Optional[str] = None,
     ) -> None:
         if (
             isinstance(deadline_seconds, bool)
@@ -56,6 +63,8 @@ class SyncContext:
         self.cancel_event = cancel_event
         self.deadline_seconds = deadline
         self.progress = progress
+        self.stage = stage
+        self.kgi_account_ref_key = kgi_account_ref_key
         self.now_ms = captured_now_ms
         self._started = time.monotonic()
         self._pages = 0
@@ -117,6 +126,10 @@ class SyncContext:
             except Exception:
                 raise DataAPIError("invalid_response") from None
         self.check()
+
+    def report_stage(self, stage: str) -> None:
+        if self.stage is not None and stage in KGI_QUERY_STAGES:
+            self.stage(stage)
 
     def sleep(self, seconds: float) -> None:
         if isinstance(seconds, bool) or not isinstance(seconds, (int, float)):

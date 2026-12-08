@@ -23,10 +23,11 @@ pip install -e ".[desktop,excel]"
 anti-gambling-trader ui --mode desktop
 ```
 
-若要從原始碼讀取 Shioaji 台股／期貨資料，另外安裝固定版本 SDK：
+若要從原始碼讀取券商資料，可依來源安裝選配 SDK：
 
 ```bash
 pip install -e ".[data-api]"  # shioaji==1.7.7；公開 Pionex／Binance K 線不需要此選配
+pip install -e ".[kgi]"       # 凱基 SuperPy 台股唯讀研究（Python 安裝版）
 ```
 
 若桌面元件不可用，請改用 `--mode browser`。兩種模式都只監聽
@@ -83,6 +84,8 @@ Windows 使用者可從 [v0.4.1 發行頁](https://github.com/mars-tw/anti-gambl
 > 紙上模擬可直接執行；自行實作真實自動交易時，必須接妥券商 API、即時行情 runner，
 > 並沿用四層安全檢查。預設生成的歷史 runner 不會送出真單；只有使用者自行填入金鑰、
 > 完成 live runner 並明確解鎖後，live adapter 才可能送單。
+
+台股紙上專案可用工作台匯出的凱基 SuperPy 還原日 K 做回放。操作見 [凱基 SuperPy 台股唯讀研究](docs/kgi-superpy.md#在紙上專案回放同一份行情)。
 
 **English TL;DR** — An honest, open-source (MIT) trading-performance analyzer for
 Taiwan securities and derivatives, US stocks, crypto and forex. It uses expectancy, significance tests (t-test +

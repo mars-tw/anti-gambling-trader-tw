@@ -30,6 +30,24 @@ def readme(opts, chart_lib, broker_tmpl, discouraged: bool, verdict_headline: st
 請先修正方法,用後續未看過的新交易重新驗證,再以 `--from-analysis` 重新產生專案。
 不要手動猜測或改寫 `stage_code` / `allow_live_trading` —— 這是保護你的錢,不是限制你。
 """
+    kgi_replay = """
+## 用凱基 SuperPy 還原日 K 做紙上回放
+
+1. 在反詐投資王的「API 資料」選「凱基 SuperPy 台股」及「K 線」。
+2. 查詢建立專案時指定的標的日 K，下載 JSON。要重播較長區間，可按日期分段下載。
+3. 在這個專案執行下列指令。多份匯出可重複指定 `--kgi-history`。同一標的的分段資料請在同一台北日期匯出。
+
+```bash
+python main.py --kgi-history "./kgi-daily.json"
+```
+
+匯入器會檢查還原價格、交易日及標的。多檔回放的交易日序列須一致。相同的重疊資料會去重，
+同日價格或成交量衝突，以及來源標記截斷或拒收資料時，會停止並提示。執行摘要列出資料區間、
+來源匯出日期及檔案的 SHA-256。匯出日期是用來避開跨日調整基準的限制，涵蓋度仍須核對。
+
+這個指令只讀本機匯出，用 PaperBroker 依範本的收盤價撮合假設模擬。請保留券商原始匯出，
+並自行確認期間涵蓋度。模擬輸出供策略研究使用。
+""" if opts.market == "tw_stock" else ""
 
     return f"""# {opts.project_name}
 
@@ -48,7 +66,7 @@ python main.py            # 用 PaperBroker 跑一遍,並產生圖表
 ```
 
 跑完後會輸出績效摘要,並產生圖表檔（{chart_lib.kind} 形式）。
-
+{kgi_replay}
 ## 專案結構
 
 ```
@@ -338,10 +356,14 @@ def data_feed_py(opts) -> str:
     return '''"""資料來源:回測用歷史 K 線 / 即時報價的統一介面。
 
 為了讓你立刻能跑,這裡內建一個確定性的「示範資料產生器」。
-請換成你真正的資料來源:券商行情 API、yfinance、ccxt、或你自己的 CSV。
+台股紙上回放也可使用反詐投資王的凱基 SuperPy 日 K JSON 匯出。
 """
 
+from datetime import date, datetime, time, timedelta, timezone
+from hashlib import sha256
+import json
 import math
+from pathlib import Path
 
 
 def load_history(symbol: str, n: int = 120) -> list:
@@ -366,6 +388,96 @@ def load_history(symbol: str, n: int = 120) -> list:
     # TODO: 換成真實資料,例如:
     #   import yfinance as yf; df = yf.download(symbol, period="6mo")
     #   import ccxt; ohlcv = ccxt.binance().fetch_ohlcv(symbol, "1d")
+
+
+_MAX_EXPORT_BYTES = 4 * 1024 * 1024
+_TAIPEI = timezone(timedelta(hours=8))
+_OHLCV = ("open", "high", "low", "close", "volume")
+
+
+def _kgi_candle(row):
+    if not isinstance(row, dict) or row.get("is_closed") is not True:
+        raise ValueError("只接受已完成的凱基日 K")
+    try:
+        day = date.fromisoformat(row["date"])
+        stamp = int(datetime.combine(day, time(), _TAIPEI).timestamp())
+        values = {key: float(row[key]) for key in _OHLCV if type(row[key]) in (str, int, float)}
+    except (KeyError, TypeError, ValueError, OverflowError):
+        raise ValueError("日 K 日期或價量格式不正確") from None
+    if row["date"] != day.isoformat() or type(row.get("time_ms")) is not int or row["time_ms"] != stamp * 1000:
+        raise ValueError("日 K 日期與台北交易日時間戳不一致")
+    if len(values) != len(_OHLCV) or not all(math.isfinite(value) for value in values.values()):
+        raise ValueError("日 K 價量有缺漏或無效數字")
+    low, high = values["low"], values["high"]
+    if low <= 0 or values["volume"] < 0 or not all(low <= values[key] <= high for key in ("open", "close")):
+        raise ValueError("日 K 價量不符合 OHLCV 口徑")
+    return {"time": stamp, **values}
+
+
+def load_kgi_histories(paths, symbols):
+    """以工作台匯出的凱基日 K 建立紙上回放，保留來源摘要。"""
+    if (not isinstance(symbols, (list, tuple)) or not symbols
+            or any(not isinstance(symbol, str) or not symbol for symbol in symbols)
+            or len(set(symbols)) != len(symbols)):
+        raise ValueError("回放須指定至少一個標的，且標的不可重複")
+    by_symbol = {symbol: {} for symbol in symbols}
+    capture_days = {}
+    sources = []
+    for path in paths:
+        try:
+            with Path(path).open("rb") as stream:
+                raw = stream.read(_MAX_EXPORT_BYTES + 1)
+            if len(raw) > _MAX_EXPORT_BYTES:
+                raise ValueError("匯出檔超過 4 MiB")
+            data = json.loads(raw)
+        except (OSError, UnicodeError, json.JSONDecodeError, RecursionError):
+            raise ValueError("無法讀取日 K JSON 匯出") from None
+        tags = {"schema_version": "api-data-v1", "provider": "kgi", "kind": "candles",
+                "market": "stock", "timezone": "Asia/Taipei"}
+        if not isinstance(data, dict) or any(data.get(key) != value for key, value in tags.items()):
+            raise ValueError("請選擇工作台匯出的凱基台股日 K JSON")
+        requested, summary = data.get("requested"), data.get("summary")
+        if (not isinstance(requested, dict) or requested.get("interval") != "1d"
+                or not isinstance(summary, dict) or summary.get("price_basis") != "adjusted"
+                or summary.get("volume_basis") != "broker_reported"):
+            raise ValueError("請選擇凱基還原日 K 匯出")
+        symbol, records = data.get("symbol"), data.get("rows")
+        if not isinstance(symbol, str) or symbol not in by_symbol:
+            raise ValueError("有匯出標的未列在專案設定的 symbols")
+        if not isinstance(records, list) or not records:
+            raise ValueError("日 K 匯出沒有可回放的資料列")
+        coverage = data.get("coverage")
+        if (not isinstance(coverage, dict) or type(coverage.get("truncated")) is not bool
+                or type(coverage.get("rejected_rows")) is not int or coverage["rejected_rows"] < 0):
+            raise ValueError("日 K 匯出缺少有效的涵蓋狀態")
+        if coverage["truncated"] or coverage["rejected_rows"]:
+            raise ValueError("日 K 匯出含已知截斷或拒收資料，請核對來源並重新匯出")
+        captured_at = data.get("captured_at")
+        try:
+            captured = datetime.fromisoformat(captured_at.replace("Z", "+00:00")) if isinstance(captured_at, str) else None
+        except ValueError:
+            captured = None
+        if captured is None or captured.utcoffset() is None:
+            raise ValueError("日 K 匯出缺少有效的擷取時間")
+        capture_day = captured.astimezone(_TAIPEI).date()
+        if capture_days.setdefault(symbol, capture_day) != capture_day:
+            raise ValueError(f"{symbol} 的分段日 K 來自不同台北日期，請在同日重新匯出以維持價格基準")
+        bars = by_symbol[symbol]
+        for row in records:
+            candle = _kgi_candle(row)
+            when = candle["time"]
+            if when in bars and bars[when] != candle:
+                raise ValueError(f"{symbol} 有同日但價量不同的日 K，請核對匯出檔")
+            bars[when] = candle
+        sources.append((symbol, capture_day, len(records), sha256(raw).hexdigest()))
+    for symbol, bars in by_symbol.items():
+        if not bars:
+            raise ValueError(f"缺少 {symbol} 的凱基日 K 匯出")
+    dates = sorted(by_symbol[symbols[0]])
+    if any(sorted(bars) != dates for bars in by_symbol.values()):
+        raise ValueError("配置的標的交易日序列不同，請核對各標的匯出期間與缺漏")
+    histories = {symbol: [bars[day] for day in dates] for symbol, bars in by_symbol.items()}
+    return histories, sources
 '''
 
 
@@ -382,6 +494,8 @@ def main_py(opts, chart_lib, broker_tmpl, discouraged: bool) -> str:
     也要明確改成 True 並通過安全閘門,才會真的下真錢訂單。
 """
 
+import argparse
+from datetime import datetime, timedelta, timezone
 import os
 import sys
 from decimal import Decimal, InvalidOperation, ROUND_DOWN
@@ -528,17 +642,36 @@ def reject_live_historical_replay(broker: BrokerAdapter) -> None:
         )
 
 
-def run():
+def run(kgi_history=()):
     _force_utf8_stdout()
     config = load_config()
     broker = build_broker(config)
-    maybe_enable_live(broker, config)
+    if not kgi_history:
+        maybe_enable_live(broker, config)
     reject_live_historical_replay(broker)
-    broker.connect()  # live broker 已在上一步退出；只有 paper 會走到這裡
-
-    strategy = Strategy(config)
     symbols = config.get("symbols", {opts.symbols!r})
     market = str(config.get("market", {opts.market!r}))
+    chart_title = {opts.project_name!r}
+    if kgi_history:
+        if market.lower() != "tw_stock":
+            raise SystemExit("凱基日 K 回放只支援台股專案。")
+        from data_feed import load_kgi_histories
+        try:
+            histories, sources = load_kgi_histories(kgi_history, symbols)
+        except ValueError as exc:
+            raise SystemExit(f"無法用凱基日 K 回放。{{exc}}。") from None
+        tz = timezone(timedelta(hours=8))
+        series = histories[symbols[0]]
+        first = datetime.fromtimestamp(series[0]["time"], tz).date()
+        last = datetime.fromtimestamp(series[-1]["time"], tz).date()
+        print(f"凱基 SuperPy 還原日 K｜{{first}} 至 {{last}}｜每檔 {{len(series)}} 根已匯入 K 線")
+        for symbol, capture_day, count, digest in sources:
+            print(f"  {{symbol}}｜擷取日（台北）{{capture_day}}｜來源列數 {{count}}｜SHA-256 {{digest}}")
+        chart_title += " · SuperPy 還原日 K 紙上回放"
+    else:
+        histories = {{sym: load_history(sym) for sym in symbols}}
+    broker.connect()  # 歷史 runner 只連接紙上券商
+    strategy = Strategy(config)
     risk = config.get("risk", {{}})
     max_pct = risk.get("max_position_pct", 0.2)
 
@@ -550,7 +683,6 @@ def run():
 
     # 時間為外圈、標的為內圈。若按標的逐檔跑完整段歷史,前面標的的
     # 期末損益會被灌進後面標的的「歷史」權益曲線(時間穿越),圖會說謊。
-    histories = {{sym: load_history(sym) for sym in symbols}}
     n_bars = min((len(h) for h in histories.values()), default=0)
     if chart_symbol:
         candles_for_chart = histories[chart_symbol][:n_bars]
@@ -608,14 +740,17 @@ def run():
     print("=" * 50)
 
     out = render(candles_for_chart, all_markers, equity_curve,
-                 {out_arg}="chart.{out_ext}", title={opts.project_name!r})
+                 {out_arg}="chart.{out_ext}", title=chart_title)
     print(f"  圖表已產生: {{out}}")
     if getattr(broker, "is_live", False):
         print("  ⚠️ 這是真實下單模式,以上為真實訂單結果。")
 
 
 if __name__ == "__main__":
-    run()
+    parser = argparse.ArgumentParser(description="執行紙上策略回放")
+    parser.add_argument("--kgi-history", action="append", default=[], metavar="JSON",
+                        help="凱基台股還原日 K 的工作台 JSON 匯出，可重複指定")
+    run(parser.parse_args().kgi_history)
 '''
 
 
