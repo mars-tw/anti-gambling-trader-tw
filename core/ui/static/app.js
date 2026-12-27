@@ -216,7 +216,7 @@
     const riskRunning = currentRiskJobStatus === "running" || currentRiskJobStatus === "cancel_requested";
     actionButtons().forEach((button) => {
       let disabled = actionRunning || sessionClosed || riskRunning;
-      if (button.id === "analyze-records") disabled = disabled || !hasRows;
+      if (button.id === "analyze-records" || button.id === "download-records") disabled = disabled || !hasRows;
       if (button.classList.contains("analysis-download")) disabled = disabled || !hasAnalysis;
       if (button.id === "run-risk") {
         const available = Boolean(
@@ -302,6 +302,7 @@
       button.classList.toggle("is-active", active);
       if (active) button.setAttribute("aria-current", "page");
       else button.removeAttribute("aria-current");
+      if (active && focus) button.scrollIntoView({ block: "nearest", inline: "nearest" });
     });
     if (focus) byId("workspace").focus({ preventScroll: true });
     document.dispatchEvent(new CustomEvent("ui:section-change", { detail: { section: name } }));
@@ -469,6 +470,10 @@
     }
 
     const holdout = payload.holdout || {};
+    const purgedNote = byId("holdout-purged");
+    purgedNote.hidden = !holdout.available || !holdout.purged_count;
+    setText(purgedNote, purgedNote.hidden ? "" :
+      `有 ${holdout.purged_count} 筆交易跨越切分時間。總損益仍包含這些交易，後段比較已排除。`);
     const cards = byId("holdout-cards");
     clearNode(cards);
     if (holdout.available) {
@@ -750,6 +755,17 @@
     });
 
     const currency = metrics.pnl_currency ? ` ${metrics.pnl_currency}` : "";
+    byId("sample-guide").hidden = analysis.origin !== "demo";
+    if (analysis.origin === "demo") {
+      const explanation = Number.isFinite(metrics.expectancy) && metrics.currency_reliable !== false && currency
+        ? `扣成本後平均每筆${metrics.expectancy < 0 ? "虧損" : "淨損益為"} ${formatNumber(Math.abs(metrics.expectancy))}${currency}。`
+        : "先核對損益幣別與成本，無法計算的數字不能當成零。";
+      const integrityHint = complete ? "接著看「前段／後段」，兩段表現是否一致？" : "先核對「完整性」的警告，再解讀報酬。";
+      setText(byId("sample-guide-summary"),
+        `這份範例接受 ${formatNumber(metrics.total_trades, 0)} 筆。去「關鍵數字」找每筆期望值。${explanation}${integrityHint}`);
+    } else {
+      setText(byId("sample-guide-summary"), "");
+    }
     const metricList = byId("metrics-list");
     clearNode(metricList);
     appendDefinition(metricList, "交易筆數", formatNumber(metrics.total_trades, 0));
@@ -895,6 +911,63 @@
     });
   }
 
+  function bindBeginnerGuide() {
+    const choices = document.querySelectorAll("[data-guide]");
+    function showGuide(name) {
+      choices.forEach((choice) => {
+        const selected = choice.dataset.guide === name;
+        choice.setAttribute("aria-pressed", String(selected));
+        byId(choice.getAttribute("aria-controls")).hidden = !selected;
+      });
+    }
+    choices.forEach((choice) => {
+      choice.addEventListener("click", () => showGuide(choice.dataset.guide));
+    });
+    document.querySelectorAll("[data-go]").forEach((button) => {
+      button.addEventListener("click", () => selectSection(button.dataset.go, true));
+    });
+    byId("guide-research-link").addEventListener("click", () => {
+      selectSection("start", true);
+      showGuide("research");
+      document.querySelector('[data-guide="research"]').focus({ preventScroll: true });
+      document.querySelector(".guide-choices").scrollIntoView({ block: "start", behavior: "instant" });
+    });
+
+    const markets = byId("guide-markets");
+    const frequency = byId("guide-frequency");
+    const field = byId("guide-text");
+    const copy = byId("guide-copy");
+    const feedback = byId("guide-copy-status");
+    function updatePrompt() {
+      const selected = Array.from(markets.querySelectorAll("input:checked"), (input) => input.value);
+      copy.disabled = !selected.length;
+      field.value = selected.length ? [
+        `請使用 $ai-strategy-discovery 自主研究${selected.join("、")}。我不熟悉技術指標，請用白話說明。`,
+        frequency.value || "請說明每種規則多久需要看一次。我的本金和風險承受度未提供，先做一般研究。",
+        "先固定試驗數、成本、期間和原門檻，再用公開歷史行情實際回測。保留以前的試驗和失敗，Holm 校正後 p 值須不高於 0.05。",
+        "基本與雙倍成本都至少 20 次完整交易，淨報酬為正，平均每日和累計報酬都須高於同標的買進持有。核對回撤、相鄰參數及資料限制。",
+        "只有驗證合格才可使用一次保留期，通過後入紙上籃。列出結果、淘汰原因和證據檔。不下單，不使用私人帳戶。"
+      ].join("\n") : "";
+      setText(feedback, selected.length ? "複製後，貼到 Codex 的新訊息中。這段文字不含工作台的交易紀錄。" : "請至少勾選一個研究市場。");
+    }
+    markets.addEventListener("change", updatePrompt);
+    frequency.addEventListener("change", updatePrompt);
+    updatePrompt();
+    copy.addEventListener("click", async () => {
+      const prompt = field.value;
+      if (!prompt) return;
+      try {
+        await navigator.clipboard.writeText(prompt);
+        if (field.value === prompt) setText(feedback, "已複製。請貼到 Codex，確認市場後送出。");
+      } catch (_) {
+        if (field.value !== prompt) return;
+        field.focus();
+        field.select();
+        setText(feedback, "已選取指令，請用 Ctrl+C 或裝置的複製功能。");
+      }
+    });
+  }
+
   function bindSamples() {
     document.querySelectorAll(".sample-button").forEach((button) => {
       button.addEventListener("click", () => {
@@ -912,7 +985,9 @@
 
   function bindUpload() {
     const input = byId("trade-file");
+    let revision = 0;
     input.addEventListener("change", () => {
+      revision += 1;
       const file = input.files && input.files[0];
       setText(byId("file-name"), file ? file.name : "尚未選擇檔案");
       invalidateLocalResult("已選擇新的輸入；分析完成前不沿用舊結果。");
@@ -930,16 +1005,26 @@
         if (ext === "xlsx" && !(currentState && currentState.capabilities.excel)) {
           throw new Error("此安裝尚未啟用 Excel。請另存 CSV，或安裝 excel 選配套件。");
         }
-        const contentBase64 = await fileAsBase64(file);
+        const submittedRevision = revision;
+        const stillCurrent = () => submittedRevision === revision && input.files[0] === file && !localResultInvalidated;
+        invalidateLocalResult("檔案分析中，請稍候。");
         localResultInvalidated = false;
-        const analysis = await post("/api/analyze", {
-          filename: file.name,
-          content_base64: contentBase64,
-        });
-        if (currentState) currentState.analysis = analysis;
-        renderAnalysis(analysis);
-        selectSection("results", true);
-        showNotice("檔案分析完成；原始檔沒有被修改。");
+        input.disabled = true;
+        try {
+          const contentBase64 = await fileAsBase64(file);
+          if (!stillCurrent()) return;
+          const analysis = await post("/api/analyze", {
+            filename: file.name,
+            content_base64: contentBase64,
+          });
+          if (!stillCurrent()) return;
+          if (currentState) currentState.analysis = analysis;
+          renderAnalysis(analysis);
+          selectSection("results", true);
+          showNotice("檔案分析完成；原始檔沒有被修改。");
+        } finally {
+          input.disabled = false;
+        }
       }, { invalidateResult: true });
     });
   }
@@ -948,7 +1033,9 @@
     const form = byId("restore-records-form");
     const input = byId("records-file");
     const name = byId("records-file-name");
+    let revision = 0;
     input.addEventListener("change", () => {
+      revision += 1;
       const file = input.files && input.files[0];
       setText(name, file ? file.name : "尚未選擇 CSV");
     });
@@ -973,6 +1060,8 @@
         showError("逐筆紀錄只接受從這個工作台下載的 CSV。");
         return;
       }
+      const submittedRevision = revision;
+      const stillCurrent = () => submittedRevision === revision && input.files[0] === file;
       const rows = currentState && Array.isArray(currentState.manual_rows) ? currentState.manual_rows : [];
       if (rows.length) {
         const confirmed = await requestConfirmation({
@@ -981,27 +1070,39 @@
           acceptLabel: "載入並取代",
           trigger: button,
         });
-        if (!confirmed) return;
+        if (!confirmed || !stillCurrent()) return;
       }
       runAction(button, async () => {
         invalidateLocalResult("正在載入先前紀錄；完成前不沿用舊結果。");
-        const contentBase64 = await fileAsBase64(file);
-        const next = await post("/api/import-records", {
-          filename: file.name,
-          content_base64: contentBase64,
-        });
-        renderState(next, { allowAnalysis: false });
-        input.value = "";
-        setText(name, "尚未選擇 CSV");
-        const restored = Array.isArray(next.manual_rows) ? next.manual_rows.length : 0;
-        showNotice(`已載入 ${restored} 筆逐筆紀錄；原始 CSV 沒有被修改。`);
+        input.disabled = true;
+        try {
+          const contentBase64 = await fileAsBase64(file);
+          if (!stillCurrent()) return;
+          const next = await post("/api/import-records", {
+            filename: file.name,
+            content_base64: contentBase64,
+          });
+          renderState(next, { allowAnalysis: false });
+          if (!stillCurrent()) {
+            showNotice("表格已載入先前送出的檔案。新選的 CSV 尚未載入。");
+            return;
+          }
+          input.value = "";
+          setText(name, "尚未選擇 CSV");
+          const restored = Array.isArray(next.manual_rows) ? next.manual_rows.length : 0;
+          showNotice(`已載入 ${restored} 筆逐筆紀錄；原始 CSV 沒有被修改。`);
+        } finally {
+          input.disabled = false;
+        }
       }, { invalidateResult: true });
     });
   }
 
   function bindRecordForm() {
     const form = byId("record-form");
+    let draftRevision = 0;
     form.addEventListener("input", () => {
+      draftRevision += 1;
       invalidateLocalResult("手動輸入已變更；請新增並重新分析目前紀錄。");
     });
     form.addEventListener("submit", (event) => {
@@ -1010,9 +1111,16 @@
       runAction(button, async () => {
         if (!form.reportValidity()) throw new Error("請補齊標示星號的欄位。");
         const data = Object.fromEntries(new FormData(form).entries());
-        const next = await post("/api/record", data);
-        renderState(next);
-        form.reset();
+        const submittedRevision = draftRevision;
+        const fields = form.querySelectorAll("input:enabled, select:enabled, textarea:enabled");
+        fields.forEach((field) => { field.disabled = true; });
+        try {
+          const next = await post("/api/record", data);
+          renderState(next);
+          if (draftRevision === submittedRevision) form.reset();
+        } finally {
+          fields.forEach((field) => { field.disabled = false; });
+        }
         showNotice("已加入本次表格；分析可能使用本機暫存檔，正常完成或結束會清理，非預期中止可能留下系統暫存。需要保留請下載紀錄 CSV。");
       }, { invalidateResult: true });
     });
@@ -1148,14 +1256,36 @@
 
   function bindScanner() {
     const text = byId("scan-text");
-    text.addEventListener("input", () => setText(byId("scan-count"), `${text.value.length.toLocaleString("zh-TW")} / 20,000`));
+    const article = byId("scan-result");
+    let revision = 0;
+    function resetScan() {
+      article.hidden = true;
+      ["scan-level", "scan-discussion", "scan-headline", "scan-hits", "scan-advice", "scan-report"]
+        .forEach((id) => setText(byId(id), ""));
+    }
+    text.addEventListener("input", () => {
+      revision += 1;
+      if (!article.hidden) clearMessages();
+      resetScan();
+      setText(byId("scan-count"), `${text.value.length.toLocaleString("zh-TW")} / 20,000`);
+    });
     byId("scan-form").addEventListener("submit", (event) => {
       event.preventDefault();
       runAction(event.submitter, async () => {
-        if (!text.value.trim()) throw new Error("請先貼上要檢查的文字。");
-        const output = await post("/api/scan", { text: text.value });
+        resetScan();
+        const submitted = text.value;
+        const submittedRevision = revision;
+        if (!submitted.trim()) throw new Error("請先貼上要檢查的文字。");
+        const stillCurrent = () => submittedRevision === revision && submitted === text.value && !sessionClosed;
+        let output;
+        try {
+          output = await post("/api/scan", { text: submitted });
+        } catch (error) {
+          if (!stillCurrent()) return;
+          throw error;
+        }
+        if (!stillCurrent()) return;
         const result = output.result || {};
-        byId("scan-result").hidden = false;
         setText(byId("scan-level"), `風險等級：${result.risk_level || "資訊不足"}`);
         const discussion = byId("scan-discussion");
         setText(discussion, result.is_discussion ? "可能是討論／求證語境" : "一般訊息語境");
@@ -1183,6 +1313,7 @@
           advice.appendChild(item);
         });
         setText(byId("scan-report"), output.text_report || "核心未提供掃描報告。");
+        article.hidden = false;
         showNotice("訊息檢查完成；結果沒有使用未校準的詐騙機率百分比。");
       });
     });
@@ -1241,6 +1372,7 @@
   async function initialize() {
     bindConfirmation();
     bindNavigation();
+    bindBeginnerGuide();
     bindSamples();
     bindUpload();
     bindRestoreRecords();

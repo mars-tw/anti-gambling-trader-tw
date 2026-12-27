@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import warnings
 from dataclasses import dataclass
+from heapq import nlargest
 
 from ..markets import infer_pnl_currency
 from ..metrics.performance import PerformanceMetrics, compute_metrics
@@ -49,6 +50,12 @@ class OutOfSampleReport:
     interpretation: list[str]
     available: bool = True
     unavailable_reason: str = ""
+    # Positions in the full exit-sorted log, not in either retained segment.
+    purged_indices: tuple[int, ...] = ()
+
+    @property
+    def purged_count(self) -> int:
+        return len(self.purged_indices)
 
     def as_dict(self) -> dict:
         def seg(s: SegmentResult) -> dict:
@@ -66,6 +73,8 @@ class OutOfSampleReport:
         return {
             "available": self.available,
             "unavailable_reason": self.unavailable_reason,
+            "purged_count": self.purged_count,
+            "purged_indices": list(self.purged_indices),
             "in_sample": seg(self.in_sample),
             "out_sample": seg(self.out_sample),
             "edge_persisted": self.edge_persisted,
@@ -276,10 +285,56 @@ def holdout_validate(
             unavailable_reason="沒有可維持前後段各至少 10 筆的時間切點",
         )
 
+    # 後段交易須在前段完全結束後才開始。時間相同（含只有日期）時，
+    # 無法從列順序知道先後，一併排除。選切點只看時間，不看損益。
+    unknown_entry = any(
+        not getattr(t, "entry_time_known", True)
+        or not getattr(t, "time_basis_consistent", True)
+        for t in ordered
+    )
+    if unknown_entry:
+        reason = "進場時間不完整或時區不一致，無法核對前後段是否重疊"
+    else:
+        # 每筆進場不晚於自身出場，故晚於切點的進場只會在後段。
+        # 用第十晚的進場時間一次判斷所有切點，避免逐切點重掃整份紀錄。
+        tenth_latest_entry = nlargest(10, (t.entry_time for t in ordered))[-1]
+        valid_splits = [
+            i for i in valid_splits if ordered[i - 1].exit_time < tenth_latest_entry
+        ]
+        reason = "持倉跨越切點或同時進出，無法讓前後段各保留至少 10 筆"
+
+    if unknown_entry or not valid_splits:
+        empty_sig = SignificanceResult(0, 0, 0, 0, 1.0, 1.0, 0, 0, False)
+        seg = SegmentResult("無法隔離前後段", n, 0, 0, 0, 0, empty_sig)
+        return OutOfSampleReport(
+            in_sample=seg,
+            out_sample=seg,
+            edge_persisted=False,
+            degradation=1.0,
+            headline=f"⚠️ {reason}，樣本外證據不足。",
+            interpretation=[
+                "整體統計保留所有已平倉交易。後段只可採用在前段最後一筆出場之後才進場的交易。",
+                "請補齊進出場日期及時間，或累積前段結束後新開倉、已平倉的完整紀錄。",
+            ],
+            available=False,
+            unavailable_reason=reason,
+        )
+
     split = min(valid_splits, key=lambda i: (abs(i - target_split), i))
+    cutoff = ordered[split - 1].exit_time
+    purged_indices = tuple(
+        i for i in range(split, n) if ordered[i].entry_time <= cutoff
+    )
+    validation_trades = [t for t in ordered[split:] if t.entry_time > cutoff]
+    if purged_indices:
+        interp.append(
+            f"整份紀錄共 {n} 筆。前段 {split} 筆，後段 {len(validation_trades)} 筆。"
+            f"另有 {len(purged_indices)} 筆在前段結束前或同時進場，"
+            "只計入整體統計，不計入樣本外驗證。"
+        )
 
     in_log = TradeLog(ordered[:split], log.source, log.account_label + "::in")
-    out_log = TradeLog(ordered[split:], log.source, log.account_label + "::out")
+    out_log = TradeLog(validation_trades, log.source, log.account_label + "::out")
 
     in_seg = _summarize(in_log, "樣本內(前段)", n_bootstrap)
     out_seg = _summarize(out_log, "樣本外(後段)", n_bootstrap)
@@ -359,6 +414,7 @@ def holdout_validate(
         degradation=degradation,
         headline=headline,
         interpretation=interp,
+        purged_indices=purged_indices,
     )
 
 

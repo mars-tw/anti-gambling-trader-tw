@@ -533,11 +533,18 @@ def _holdout_html(holdout: Mapping[str, Any], currency: str) -> str:
 <div><dt>勝率</dt><dd>{_h(win_rate)}</dd></div>
 <div><dt>日期</dt><dd>{_h(start)} ～ {_h(end)}</dd></div></dl></div>"""
 
+    purged_count = holdout.get("purged_count", 0)
+    purged_note = (
+        f'<p class="evidence-caption">有 {_h(purged_count)} 筆交易跨越切分時間。'
+        '總損益仍包含這些交易，後段比較已排除。</p>'
+        if purged_count else ""
+    )
     return f"""<article class="evidence-card evidence-wide">
 <h3>前段／後段單一時序比較</h3>
 {_holdout_chart(holdout, currency)}
 <div class="segment-grid">{card('樣本內（前段）', front)}{card('樣本外（後段）', back)}</div>
 <p><b>{_h(holdout.get('headline') or '')}</b></p>
+{purged_note}
 <p class="evidence-caption">這是完成交易的一次 holdout 切分，不是市場價格策略回測；也無法證明後段在策略設計時完全未被看過。</p>
 </article>"""
 

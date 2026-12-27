@@ -18,6 +18,7 @@ from ..markets import contract_multiplier as _contract_multiplier
 from ..markets import infer_market as _infer_market
 from ..markets import infer_pnl_currency as _infer_pnl_currency
 from ..models import Market, Side, Trade, TradeLog
+from ..onboarding import BEGINNER_COLUMNS
 from .costs import estimate_round_trip_cost
 
 # ── 欄位同義詞對照(全部轉小寫、去空白後比對)──────────────────
@@ -127,7 +128,7 @@ def _build_field_map(
         ))
         # fees deliberately stays outside this guard: commission and tax are
         # separate components and are summed below, while total-fee aliases
-        # have their own existing precedence rules. Other financial fields
+        # must agree on each row. Other financial fields
         # cannot safely switch aliases from one row/source to another.
         if (
             std in _FINANCIAL_ALIAS_FIELDS
@@ -556,10 +557,7 @@ def load_trades(
 
     pnl_column = field_map.get("pnl", "")
     pnl_column_norm = _norm(pnl_column)
-    beginner_layout = {
-        "代號", "方向", "進場時間", "出場時間", "進場價", "出場價",
-        "數量", "手續費", "損益", "損益幣別", "策略",
-    }.issubset(set(columns))
+    beginner_layout = tuple(columns) == BEGINNER_COLUMNS
     net_pnl_headers = {
         "pnl", "net_pnl", "netpnl", "損益", "已實現淨損益", "淨損益",
     }
@@ -568,8 +566,6 @@ def load_trades(
         # --field pnl=自訂淨利欄 是使用者對標準欄 contract 的明確確認。
         pnl_semantics = "net"
     elif pnl_column_norm in {_norm(name) for name in net_pnl_headers}:
-        pnl_semantics = "net"
-    elif pnl_column_norm == "損益" and beginner_layout:
         pnl_semantics = "net"
     elif pnl_column_norm in {_norm(name) for name in gross_pnl_headers}:
         pnl_semantics = "gross"
@@ -604,9 +600,10 @@ def load_trades(
     normalized_columns = {_norm(column): column for column in columns}
 
     def matching_columns(names: set[str]) -> list[str]:
+        aliases = {_norm(name) for name in names}
         return [
             actual for normalized, actual in normalized_columns.items()
-            if normalized in {_norm(name) for name in names}
+            if normalized in aliases
         ]
 
     fee_override = field_map.get("fees") if field_overrides and "fees" in field_overrides else None
@@ -616,15 +613,24 @@ def load_trades(
     })
     commission_columns = matching_columns({"手續費", "commission", "ibcommission"})
     tax_columns = matching_columns({"證交稅", "交易稅"})
+    component_columns = commission_columns + tax_columns
     if fee_override:
+        if fee_override not in columns:
+            raise ValueError(f"指定的總成本欄「{fee_override}」不存在，請確認 --field fees=欄名。")
         fee_columns = [fee_override]
         fee_mode = "override_total"
+    elif beginner_layout:
+        # CLI record 及圖形介面共用這份固定格式，手續費欄的約定是含稅總成本。
+        # 一般券商檔仍採下方分項守門，避免把只有佣金的資料誤認為完整成本。
+        fee_columns = ["手續費"]
+        fee_mode = "explicit_total"
     elif total_fee_columns:
-        fee_columns = [total_fee_columns[0]]
+        fee_columns = total_fee_columns
         fee_mode = "explicit_total"
     else:
-        fee_columns = list(dict.fromkeys(commission_columns + tax_columns))
+        fee_columns = component_columns
         fee_mode = "components" if fee_columns else "missing"
+    used_itemized_fees = False
     # 只讓「可解析的時間」參與整檔時區一致性判斷。格式錯誤的 direct net
     # pnl 時間會在逐列階段降級為 unknown；若在這裡把髒字串當成無時區，
     # 它會讓同檔內原本合法的 aware 時間也整批被拒絕。
@@ -859,15 +865,22 @@ def load_trades(
                     )
                 continue
 
-        fee_values: list[float] = []
-        provided_fee_columns: set[str] = set()
+        # A mixed-format export may provide a total for some rows and only
+        # itemized fields for others. Never discard a present total or combine
+        # it with its own components. An explicit override always wins.
+        row_mode, row_columns = fee_mode, fee_columns
+        if fee_mode == "explicit_total" and not beginner_layout and component_columns:
+            if not any(row.get(c) is not None and str(row[c]).strip() not in ("", "-", "—")
+                       for c in fee_columns):
+                row_mode, row_columns = "components", component_columns
+        amounts: dict[str, float] = {}
+        original_column: dict[str, str] = {}
         fee_parse_failed = False
         ignored_net_fee = False
-        for fee_column in fee_columns:
+        for fee_column in row_columns:
             fees_raw = row.get(fee_column)
             if fees_raw is None or str(fees_raw).strip() in ("", "-", "—"):
                 continue
-            provided_fee_columns.add(fee_column)
             parsed_fee = _to_float(fees_raw, None)
             fee_units = {unit for unit in _money_units(fees_raw) if unit}
             # 成本幣別與這列損益幣別(或其他成本分項)不同時不可相加：用錯單位
@@ -879,8 +892,7 @@ def load_trades(
                     # 揭露，不可把整筆已結算損益丟掉，否則會形成可被盈虧相關
                     # 缺值扭曲的樣本。
                     ignored_net_fee = True
-                    fee_values = []
-                    provided_fee_columns.clear()
+                    amounts.clear()
                     break
                 fee_parse_failed = True
                 if len(skip_reasons) < 10:
@@ -895,15 +907,31 @@ def load_trades(
                     )
                 break
             money_units_seen |= fee_units
-            fee_values.append(parsed_fee)
+            group = "總成本"
+            if row_mode == "components":
+                group = "手續費" if fee_column in commission_columns else "交易稅"
+            if group in amounts and amounts[group] != parsed_fee:
+                if is_direct_net_pnl:
+                    ignored_net_fee = True
+                    amounts.clear()
+                else:
+                    fee_parse_failed = True
+                    if len(skip_reasons) < 10:
+                        shown = "、".join(sorted((original_column[group], fee_column)))
+                        skip_reasons.append(
+                            f"第 {row_no} 列({symbol}):{group}欄「{shown}」金額不一致。"
+                            "請核對資料，或以 --field fees=欄名 指定唯一總成本。"
+                        )
+                break
+            amounts[group] = parsed_fee
+            original_column[group] = fee_column
         if fee_parse_failed:
             skipped += 1
             continue
-        if any(value < 0 for value in fee_values):
+        if any(value < 0 for value in amounts.values()):
             if is_direct_net_pnl:
                 ignored_net_fee = True
-                fee_values = []
-                provided_fee_columns.clear()
+                amounts.clear()
             else:
                 skipped += 1
                 if len(skip_reasons) < 10:
@@ -911,9 +939,9 @@ def load_trades(
                         f"第 {row_no} 列({symbol}):交易成本不可為負數"
                     )
                 continue
-        fees = sum(fee_values) if fee_values else None
+        fees = sum(amounts.values()) if amounts else None
         if pnl is not None and pnl_semantics == "gross":
-            if fees is None or fee_mode not in {"explicit_total", "override_total"}:
+            if fees is None or row_mode not in {"explicit_total", "override_total"}:
                 skipped += 1
                 if len(skip_reasons) < 10:
                     skip_reasons.append(
@@ -1003,10 +1031,10 @@ def load_trades(
                 )
             continue
         incomplete_component_costs = (
-            fee_mode == "components"
-            and bool(fee_values)
+            row_mode == "components"
+            and bool(amounts)
             and (
-                not any(column in provided_fee_columns for column in commission_columns)
+                "手續費" not in amounts
                 or (
                     market in (
                         Market.TW_STOCK,
@@ -1014,7 +1042,7 @@ def load_trades(
                         Market.TW_FUTURES,
                         Market.TW_OPTIONS,
                     )
-                    and not any(column in provided_fee_columns for column in tax_columns)
+                    and "交易稅" not in amounts
                 )
                 or (
                     market in (
@@ -1264,6 +1292,8 @@ def load_trades(
             retained_bad_entry_time_count += 1
         if bad_exit_time_retained:
             retained_bad_exit_time_count += 1
+        if row_mode == "components" and "手續費" in amounts and "交易稅" in amounts:
+            used_itemized_fees = True
         if ignored_net_fee:
             ignored_net_fee_count += 1
         if invalid_direct_notional:
@@ -1335,7 +1365,7 @@ def load_trades(
     if ignored_net_fee_count:
         warn += (
             f", ⚠️{ignored_net_fee_count} 筆 direct net pnl 的 optional fee 無法解析或為負數"
-            "/幣別不符；淨損益已保留，fees 改為 0/未知且未重複扣除"
+            "/幣別不符或總額衝突；淨損益已保留，fees 改為 0/未知且未重複扣除"
         )
 
     currencies = {t.pnl_currency for t in trades if t.pnl_currency}
@@ -1367,7 +1397,7 @@ def load_trades(
         )
     fee_note = (
         ", 成本由手續費/佣金與證交稅分項加總"
-        if fee_mode == "components" and commission_columns and tax_columns else ""
+        if used_itemized_fees else ""
     )
     side_note = (
         f", ⚠️{unknown_side_count} 筆 direct pnl 缺少可靠方向——不納入方向偏好或策略反推"

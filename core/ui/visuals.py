@@ -404,6 +404,7 @@ def _build_holdout(result: Any, *, currency_ok: bool, currency_reason: str) -> d
         "available": False,
         "reason": report.unavailable_reason or None,
         "split_index": None,
+        "purged_count": 0,
         "in_sample": None,
         "out_sample": None,
         "headline": core.get("headline"),
@@ -420,17 +421,22 @@ def _build_holdout(result: Any, *, currency_ok: bool, currency_reason: str) -> d
     split_index = int(report.in_sample.n_trades)
     out_count = int(report.out_sample.n_trades)
     total = len(ordered)
+    # A position already open at the split may close anywhere in the suffix.
+    # Use the core's exact indices for charts as well as reported statistics.
+    excluded = set(report.purged_indices)
     if (
         split_index <= 0
         or out_count <= 0
-        or split_index + out_count != total
+        or any(type(i) is not int or not split_index <= i < total for i in excluded)
+        or len(excluded) != report.purged_count
+        or split_index + out_count + len(excluded) != total
         or split_index >= total
     ):
         return {
             **base,
             "reason": (
                 "核心前後段筆數與排序後紀錄不一致："
-                f"{split_index}+{out_count}!={total}"
+                f"前段 {split_index}、後段 {out_count}、排除 {len(excluded)}、總計 {total}"
             ),
         }
     try:
@@ -442,7 +448,7 @@ def _build_holdout(result: Any, *, currency_ok: bool, currency_reason: str) -> d
         )
         back = _segment_payload(
             core["out_sample"],
-            ordered[split_index:],
+            [ordered[i] for i in range(split_index, total) if i not in excluded],
             currency_ok=currency_ok,
             currency_reason=currency_reason,
         )
@@ -467,6 +473,7 @@ def _build_holdout(result: Any, *, currency_ok: bool, currency_reason: str) -> d
         "available": True,
         "reason": None,
         "split_index": split_index,
+        "purged_count": len(excluded),
         "in_sample": front,
         "out_sample": back,
         "relative_mean_change": relative_change,
