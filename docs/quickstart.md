@@ -5,6 +5,8 @@ description: "Windows 可攜版三步驟即可開啟本機圖形工作台；也�
 
 # 新手快速上手指南（完全沒用過電腦命令也能跟著做）
 
+只想操作畫面，或想請 AI 自動研究台股、美股與加密現貨，請看[三個新手練習](beginner.md)。
+
 這份指南是給**完全的新手**看的 —— 就算你沒聽過「終端機」、沒裝過 Python、
 沒用過 AI，只要照著一步一步做；安裝完成後，大約 **5 分鐘**就能用圖形工作台試看
 示範分析，再帶入自己的交易、
@@ -17,15 +19,15 @@ description: "Windows 可攜版三步驟即可開啟本機圖形工作台；也�
 
 不想先安裝 Python？Windows 10/11 x64 可以直接使用可攜版：
 
-1. 從 [v0.4.1 發行頁](https://github.com/mars-tw/anti-gambling-trader-tw/releases/tag/v0.4.1)
-   下載 [AntiGamblingTrader-windows-x64.zip](https://github.com/mars-tw/anti-gambling-trader-tw/releases/download/v0.4.1/AntiGamblingTrader-windows-x64.zip)。
+1. 從 [v0.4.2 發行頁](https://github.com/mars-tw/anti-gambling-trader-tw/releases/tag/v0.4.2)
+   下載 [AntiGamblingTrader-windows-x64.zip](https://github.com/mars-tw/anti-gambling-trader-tw/releases/download/v0.4.2/AntiGamblingTrader-windows-x64.zip)。
 2. 解壓縮**整個資料夾**，不要只把裡面的 exe 單獨拖出來。
 3. 雙擊 `AntiGamblingTrader.exe`，再選擇本機瀏覽器版或獨立應用程式視窗。
 
 這個可攜版適用 Windows 10/11 x64。桌面視窗需要電腦已安裝 Microsoft Edge WebView2 Runtime；
 若未安裝或桌面視窗無法開啟，請選本機瀏覽器版。WebView2 Runtime 不會隨 ZIP 一起打包。
 
-Windows 可攜版使用者完成上面 3 步驟後，可以跳過下面的 Python、終端機與原始碼安裝步驟。
+Windows 可攜版完成以上步驟後，直接看[示範與記帳練習](beginner.md)。同層有離線版 `新手教學.html`。想找策略可看[如何在 Codex 開啟隨附技能](beginner.md#ai)。
 
 ## 原始碼／Mac／Linux 路徑（可選）
 
@@ -75,7 +77,7 @@ Windows 原始碼使用者也可雙擊專案根目錄的 `start-ui.cmd`。它不
 並完成期間內轉入／轉出對帳；Shioaji 則必須選擇 gross／net 損益口徑並確認費用與交易稅完整。
 未解的部分週期、第三資產費用或同毫秒買賣會保留原始表格，但不會硬猜成淨損益。
 
-### 看懂 0.4.1 的四組證據
+### 看懂 0.4.2 的四組證據
 
 匯入完成後，「分析結果」會先保留原本的完整性、核心階段與關鍵數字，接著顯示：
 
@@ -313,7 +315,7 @@ python -m core.cli init-template
 - **代號**：股票代號（台股像 2330）或幣別（像 BTCUSDT）。
 - **方向**：用價差推算損益時必須填「買/做多」或「賣/做空」，不能按空白默認做多；
   若已填券商 direct net pnl 但真的不知道方向，可留白，工具不會拿它反推方向偏好。
-- **手續費**：只有用進出場價與數量推算損益時，留空才會估算。直接填 pnl 時，
+- **手續費**：本工具固定欄位的範本填買賣合計成本（含稅）。只有用進出場價與數量推算損益時，留空才會估算。直接填 pnl 時，
   pnl 必須已扣全部成本，工具不會再扣一次。
 - **損益欄名**：建議用 `pnl`、`損益`、`net_pnl` 或「淨損益」。只有寫
   `盈虧`、`已實現損益`、`realized_pnl` 時，工具無法知道是否已扣成本，會請你
@@ -402,7 +404,7 @@ python -m core.cli scan-screenshot --text "貼上的 OCR 文字"
 
 這通常不是程式壞掉，而是工具拒絕猜測：
 
-- 缺少或全部相同的平倉時間，不會用列順序冒充樣本外時序；
+- 缺少進出場時間、無法隔離持倉或全部相同的平倉時間，不會用列順序冒充樣本外時序；
 - TWD、USD、USDT 等不同或不明幣別不直接相加；
 - 期貨／選擇權乘數未知時，不用 `1` 猜名目本金；
 - direct P&L 沒有可信部位基準時，只算金額，不印虛假的報酬率與回撤百分比；

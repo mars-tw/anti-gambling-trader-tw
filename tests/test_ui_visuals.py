@@ -71,6 +71,24 @@ def test_visuals_use_core_20_10_split_and_positive_drawdown_amount():
     assert visuals["historical"]["points"][0]["cum_pnl"] == 0.0
 
 
+def test_open_positions_across_cut_are_excluded_only_from_back_segment():
+    trades = [_trade(float(index + 1), index) for index in range(42)]
+    # Two nonconsecutive later exits already had open positions during training.
+    for index in (32, 37):
+        trades[index].entry_time = trades[1].entry_time
+    result = _result(TradeLog(trades, "crossing.csv"))
+    report = result.out_of_sample
+    assert report.available and report.purged_indices == (32, 37)
+    visuals = build_visuals(result)
+    holdout = visuals["holdout"]
+    assert holdout["available"] and holdout["purged_count"] == 2
+    back = holdout["out_sample"]
+    assert back["count"] == report.out_sample.n_trades
+    assert back["mean"] == pytest.approx(report.out_sample.expectancy)
+    assert back["curve"][-1]["cum_pnl"] == pytest.approx(report.out_sample.total_pnl)
+    assert visuals["historical"]["points"][-1]["cum_pnl"] == sum(t.pnl for t in trades)
+
+
 def test_same_time_group_is_not_split_at_target_boundary():
     trades = [_trade(1.0, index) for index in range(30)]
     # The target is 20; make trades 19,20,21 share one exit timestamp so the

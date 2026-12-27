@@ -385,6 +385,27 @@ def test_manual_add_analyze_and_export_bom(svc: UIService):
     assert len(header_only) == 1
 
 
+def test_empty_records_export_is_not_a_backup(svc: UIService):
+    with pytest.raises(UIError, match="空白 CSV 範本") as empty:
+        svc.export("records")
+    assert empty.value.status == 400
+    assert svc.export("template").content.startswith(b"\xef\xbb\xbf")
+
+
+@pytest.mark.parametrize("suffix", [b"", b"\r\n  \r\n,,,\r\n"])
+def test_empty_ledger_restore_preserves_existing_records(svc: UIService, suffix: bytes):
+    before = svc.add_record(
+        {"symbol": "2330", "pnl": "125", "currency": "TWD", "exit_time": "2024-03-01"}
+    )
+    template = svc.export("template").content
+    with pytest.raises(UIError, match="沒有交易紀錄") as empty:
+        svc.import_records("records.csv", template + suffix)
+    assert empty.value.status == 400
+    after = svc.state()
+    assert after["manual_rows"] == before["manual_rows"]
+    assert after["manual_revision"] == before["manual_revision"]
+
+
 def test_analyze_records_origin_manual(svc: UIService):
     for i in range(3):
         svc.add_record(

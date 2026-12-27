@@ -1233,6 +1233,8 @@ class UIService:
                 restored.append(row)
         except csv.Error as exc:
             raise UIError("逐筆紀錄 CSV 格式不正確", status=400) from exc
+        if not restored:
+            raise UIError("這份 CSV 沒有交易紀錄。請先填入已平倉交易，再載入。", status=400)
         return restored
 
     def remove_record(self, index: int, revision: int) -> dict[str, Any]:
@@ -1813,6 +1815,8 @@ class UIService:
                 raise UIError(f"匯出失敗：{exc}", status=400) from exc
 
     def _export_records_csv(self) -> Artifact:
+        if not self._manual_rows:
+            raise UIError("本次表格還沒有紀錄。如要開始填寫，請下載空白 CSV 範本。", status=400)
         buf = io.StringIO()
         writer = csv.DictWriter(buf, fieldnames=list(BEGINNER_COLUMNS))
         writer.writeheader()

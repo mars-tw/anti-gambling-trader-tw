@@ -181,10 +181,15 @@ def _run_browser_status_controller(server: UIServer) -> None:
     ttk.Label(frame, text="本機工作階段仍在使用中", font=("", 13, "bold")).grid(
         row=0, column=0, columnspan=2, sticky="w"
     )
-    status = tk.StringVar(value="可重新開啟工作台；結束前請先下載要保留的資料。")
+    status = tk.StringVar(value="若瀏覽器沒開啟，請複製下方網址貼到瀏覽器。結束前請先下載要保留的資料。")
     ttk.Label(frame, textvariable=status, wraplength=360, justify="left").grid(
         row=1, column=0, columnspan=2, sticky="w", pady=(7, 14)
     )
+
+    address = ttk.Entry(frame, width=36)
+    address.insert(0, server.url)
+    address.configure(state="readonly")
+    address.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(0, 12))
 
     warning = ttk.Label(
         frame,
@@ -201,7 +206,7 @@ def _run_browser_status_controller(server: UIServer) -> None:
             opened = webbrowser.open(server.url, new=1, autoraise=True)
         except Exception:
             opened = False
-        status.set("已要求重新開啟工作台。" if opened else "無法自動開啟；可從既有瀏覽器視窗再試。")
+        status.set("已要求重新開啟工作台。" if opened else "無法自動開啟，請複製下方網址貼到瀏覽器。")
 
     def hide_end_warning() -> None:
         nonlocal warning_visible
@@ -219,9 +224,9 @@ def _run_browser_status_controller(server: UIServer) -> None:
             confirm_end.focus_set()
             return
         warning_visible = True
-        warning.grid(row=3, column=0, columnspan=2, sticky="w", pady=(14, 8))
-        cancel_end.grid(row=4, column=0, sticky="ew", padx=(0, 5))
-        confirm_end.grid(row=4, column=1, sticky="ew", padx=(5, 0))
+        warning.grid(row=4, column=0, columnspan=2, sticky="w", pady=(14, 8))
+        cancel_end.grid(row=5, column=0, sticky="ew", padx=(0, 5))
+        confirm_end.grid(row=5, column=1, sticky="ew", padx=(5, 0))
         status.set("請選擇：返回繼續使用，或送出結束要求。")
         confirm_end.focus_set()
 
@@ -241,8 +246,8 @@ def _run_browser_status_controller(server: UIServer) -> None:
 
     reopen_button = ttk.Button(frame, text="重新開啟工作台", command=reopen)
     end_button = ttk.Button(frame, text="結束本次使用", command=show_end_warning)
-    reopen_button.grid(row=2, column=0, sticky="ew", padx=(0, 5))
-    end_button.grid(row=2, column=1, sticky="ew", padx=(5, 0))
+    reopen_button.grid(row=3, column=0, sticky="ew", padx=(0, 5))
+    end_button.grid(row=3, column=1, sticky="ew", padx=(5, 0))
     cancel_end.configure(command=hide_end_warning)
     confirm_end.configure(command=end_session)
     frame.columnconfigure(0, weight=1)

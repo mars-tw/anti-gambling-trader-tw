@@ -34,7 +34,17 @@ _RUNTIME_DISTRIBUTIONS = (
 )
 _MAX_LICENSE_FILE_BYTES = 2 * 1024 * 1024
 _REPARSE_POINT_ATTRIBUTE = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+_SKILL_PATH = Path(".agents/skills/ai-strategy-discovery")
+_SKILL_FILES = (
+    "SKILL.md", "agents/openai.yaml", "references/markets.md",
+    "references/protocol.md", "references/workspace-integration.md",
+    "scripts/review_run.py",
+)
 _DELIVERY_README = """反詐投資王 Windows 版
+
+首次使用請開啟同層的「新手教學.html」。工作台免安裝 Python，不必登入券商。
+選本機瀏覽器版後若未自動開啟，可複製「本機工作階段」中的網址貼進瀏覽器。
+只關閉分頁會保留服務，完成後請按「結束本次使用」。
 
 使用方式
 1. 解壓縮後請保留整個 AntiGamblingTrader 資料夾，不要只複製 .exe。
@@ -44,6 +54,13 @@ _DELIVERY_README = """反詐投資王 Windows 版
 5. 「API 資料」只讀取行情、成交、已實現損益或帳戶摘要；不含下單、改單、撤單或實盤解鎖。
 6. Pionex／Binance 公開 K 線不需金鑰。私有資料憑證預設只留在本次程式記憶體；只有使用者明確勾選才存入 Windows Credential Manager。
 7. Shioaji 由本包固定收錄 1.7.7 SDK；第一次連線仍需使用者自行完成永豐帳戶與 API 申請設定。
+
+新手教學
+從「開始使用」選「用範例看懂報告」，按「美股」。完整紀錄有 42 筆，
+前段 27 筆、後段 10 筆，另 5 筆跨越切點，仍會計入總損益。
+「檢查自己的紀錄」示範手動輸入、匯入與儲存。
+「請 AI 找策略」可選市場和看盤頻率。另開 Codex，選取同層的 AI-Research 資料夾，再貼上指令。
+產生文字時不會傳送帳戶資料，不會啟動回測或下單。
 
 授權：本專案採 MIT License，詳見同資料夾的 LICENSE。第三方授權見 THIRD_PARTY_LICENSES\\NOTICE.txt。
 """
@@ -366,18 +383,75 @@ def _write_delivery_documents(root: Path, bundle: Path) -> None:
     _write_inventory(third_party_root, package_records, copied_python_license)
 
 
+def _project_file(root: Path, path: Path) -> bytes:
+    source = root / path
+    if _has_reparse_component(source, root) or not _is_safe_regular_file(
+        source, max_bytes=2 * 1024 * 1024
+    ):
+        raise RuntimeError(f"Missing or unsafe starter file: {path}")
+    return source.read_bytes()
+
+
+def _guide_html(root: Path) -> str:
+    import markdown
+
+    source = _project_file(root, Path("docs/beginner.md")).decode("utf-8-sig")
+    _, separator, content = source.replace("\r\n", "\n").partition("\n---\n")
+    if not separator or not content.strip():
+        raise RuntimeError("Missing beginner guide content")
+    # Only render the project's tracked guide, never a user-provided document.
+    body = markdown.markdown(content, extensions=["tables"])
+    body = re.sub(
+        r'href="([a-z0-9-]+)\.md"',
+        r'href="https://mars-tw.github.io/anti-gambling-trader-tw/\1.html"',
+        body,
+    )
+    return """<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<title>反詐投資王｜新手教學</title>
+<style>
+body{max-width:48rem;padding:1rem 5%;margin:auto;color:#193044;font:17px/1.8 system-ui,sans-serif;
+overflow-wrap:anywhere}h1,h2{line-height:1.4;letter-spacing:.02em}h1{font-size:1.85rem}
+h2{font-size:1.45rem;margin-top:2em;border-top:2px solid #c6e3dd;padding-top:1em}
+a{color:#006658}code,blockquote,th{background:#eef8f5}code{padding:2px 4px}
+blockquote{border-left:4px solid #007861;padding:.4em 1em;margin:1em 0}
+table{width:100%;border-collapse:collapse}th,td{padding:.45em;border:1px solid #b4c9c6;text-align:left}
+td:first-child{width:34%}li{margin-bottom:.6em}
+</style></head><body><main>""" + body + "</main></body></html>"
+
+
+def _write_starter(root: Path, bundle: Path, output: Path) -> None:
+    """Share the same whitelisted files between the portable app and skill ZIP."""
+    guide = _guide_html(root).encode("utf-8")
+    _ensure_output_file(bundle, "新手教學.html").write_bytes(guide)
+    project = _ensure_output_directory(bundle, ("AI-Research",))
+    files = {Path("LICENSE"): _project_file(root, Path("LICENSE"))}
+    for filename in _SKILL_FILES:
+        relative = _SKILL_PATH / filename
+        files[relative] = _project_file(root, relative)
+    target = _ensure_output_file(output, "ai-strategy-discovery.zip")
+    with zipfile.ZipFile(target, "x", compression=zipfile.ZIP_DEFLATED) as archive:
+        for relative, data in files.items():
+            folder = _ensure_output_directory(project, relative.parts[:-1])
+            _ensure_output_file(folder, relative.name).write_bytes(data)
+            archive.writestr("AI-Research/" + relative.as_posix(), data)
+        archive.writestr("AI-Research/新手教學.html", guide)
+
+
 def build(output: Path) -> tuple[Path, Path]:
     if sys.platform != "win32":
         raise RuntimeError("This portable desktop bundle must be built on Windows")
 
     try:
         import PyInstaller.__main__ as pyinstaller
+        import markdown  # noqa: F401 - build-time only
         import shioaji  # noqa: F401 - verifies the pinned data-api extra
         import webview  # noqa: F401 - verifies the desktop extra is installed
     except Exception as exc:
         raise RuntimeError(
             "Build dependencies are missing. Install the project with "
-            "'.[desktop,excel,data-api]' and PyInstaller before running this script."
+            "'.[dev,desktop,excel,data-api]' and PyInstaller before running this script."
         ) from exc
     try:
         shioaji_version = importlib.metadata.version("shioaji")
@@ -391,6 +465,11 @@ def build(output: Path) -> tuple[Path, Path]:
     root = Path(__file__).resolve().parents[1]
     output = output.expanduser().resolve()
     output.mkdir(parents=True, exist_ok=True)
+    if any(os.path.lexists(output / name) for name in (
+        APP_NAME, f"{APP_NAME}-windows-x64.zip", "ai-strategy-discovery.zip",
+        "_pyinstaller_work", "_pyinstaller_spec",
+    )):
+        raise RuntimeError("Use a fresh output directory to avoid shipping stale files.")
 
     entry = root / "scripts" / "ui_entry.py"
     static_dir = root / "core" / "ui" / "static"
@@ -467,9 +546,10 @@ def build(output: Path) -> tuple[Path, Path]:
         raise RuntimeError(f"PyInstaller did not create the expected executable: {executable}")
 
     _write_delivery_documents(root, bundle)
+    _write_starter(root, bundle, output)
 
     archive = output / f"{APP_NAME}-windows-x64.zip"
-    with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+    with zipfile.ZipFile(archive, "x", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
         for path in sorted(bundle.rglob("*")):
             if path.is_file():
                 arcname = Path(bundle.name) / path.relative_to(bundle)
@@ -486,6 +566,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     print(f"Executable: {executable}")
     print(f"Archive: {archive}")
+    print(f"Skill: {archive.parent / 'ai-strategy-discovery.zip'}")
     return 0
 
 

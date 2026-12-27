@@ -1,0 +1,12 @@
+# Codex 介面定義：ai-strategy-discovery
+#
+# 本檔只描述「技能如何被呼叫」，不是技能內容。
+# 真正的研究契約、狀態階梯與紅線寫在 ../SKILL.md 與 ../references/*.md。
+# 既有研究的唯讀核對腳本使用 Python 標準函式庫。
+
+interface:
+  display_name: "AI 優勢策略探索"
+  short_description: "自選台股、美股和加密現貨，實測新策略或核對回測結果與紙上籃"
+  default_prompt: "使用 $ai-strategy-discovery，讓我選市場與可看盤時間，先用白話說明成本和驗證門檻，再做公開資料研究，不下單。"
+policy:
+  allow_implicit_invocation: true

@@ -34,3 +34,7 @@ Thumbs.db
 # 本機 UI 自動驗收就緒檔（工作階段資訊，不需提交）
 ui-ready.json
 *.ui-ready.json
+
+# Keep local experiment inputs and generated reports private.
+/research/ai-strategy-discovery/
+/shioaji.log

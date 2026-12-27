@@ -102,11 +102,14 @@ def stage_from_components(*, verdict: Any, metrics: Any, oos: Any) -> StageAsses
             exit_code=2,
         )
 
-    if oos is None or not oos.edge_persisted:
+    if oos is None or not getattr(oos, "available", True) or not oos.edge_persisted:
         return StageAssessment(
             code="paper_until_oos",
             title="樣本內有訊號，但目前仍只適合紙上模擬",
-            reason="樣本外資料尚未確認優勢延續；樣本內通過不等於未來可重複。",
+            reason=(
+                getattr(oos, "unavailable_reason", "")
+                or "樣本外資料尚未確認優勢延續；樣本內通過不等於未來可重複。"
+            ),
             next_actions=(
                 "凍結交易規則，不再用同一批資料調參。",
                 "用後續、未看過的交易驗證，確認扣除成本後仍為正期望。",
@@ -118,6 +121,7 @@ def stage_from_components(*, verdict: Any, metrics: Any, oos: Any) -> StageAsses
         not getattr(metrics, "return_metrics_reliable", False)
         or not getattr(metrics, "drawdown_pct_reliable", False)
         or not getattr(metrics, "currency_reliable", False)
+        or not getattr(metrics, "timing_data_complete", True)
     ):
         return StageAssessment(
             code="paper_until_risk_data",
@@ -127,7 +131,7 @@ def stage_from_components(*, verdict: Any, metrics: Any, oos: Any) -> StageAsses
                 "無法可信計算報酬率與回撤百分比；因此不能安全設定真錢部位。"
             ),
             next_actions=(
-                "補齊進場價、數量、正確契約乘數、帳戶結算幣別與完整出場時間。",
+                "補齊進場價、數量、正確契約乘數、帳戶結算幣別與完整進出場時間。",
                 "確認報酬率與回撤百分比可用後，再用未看過的新交易重新驗證。",
             ),
             exit_code=2,

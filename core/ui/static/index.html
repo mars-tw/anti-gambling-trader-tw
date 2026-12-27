@@ -23,7 +23,7 @@
         </div>
       </div>
 
-      <nav class="section-nav" aria-label="五步工作流程">
+      <nav class="section-nav" aria-label="工作台功能">
         <button class="nav-button is-active" type="button" data-section="start" aria-controls="section-start" aria-current="page">
           <span>01</span>開始使用
         </button>
@@ -56,8 +56,8 @@
     <main id="workspace" class="workspace" tabindex="-1">
       <header class="topline">
         <div>
-          <p class="eyebrow">LOCAL BEGINNER WORKSPACE · 0.4.1</p>
-          <h1>把紀錄攤開，<br>讓證據自己說話。</h1>
+          <p class="eyebrow">反詐投資王 · 0.4.2</p>
+          <h1>交易紀錄與策略研究</h1>
         </div>
         <div class="local-note">
           <span class="status-dot" aria-hidden="true"></span>
@@ -72,38 +72,79 @@
       <div id="error" class="notice notice-error" role="alert" aria-live="assertive" hidden></div>
 
       <section id="section-start" class="panel-section" data-panel="start">
-        <div class="section-kicker">01 · START HERE</div>
+        <div class="section-kicker">01 · 新手教學</div>
         <div class="section-heading">
           <div>
-            <h2>安裝完成後，五分鐘看懂流程</h2>
-            <p>先用內建樣本熟悉畫面，再匯入自己的完整紀錄，或從今天逐筆記。</p>
+            <h2>今天想做什麼？</h2>
+            <p>選一個目標。三種練習都不需要串接交易帳戶。</p>
           </div>
-          <p class="margin-note">樣本只示範工具如何判讀，<strong>不是你的績效</strong>，也不是投資建議。</p>
+          <p class="margin-note">第一次用，建議先選「用範例看懂報告」。範例只示範工具如何判讀。</p>
         </div>
 
-        <div class="sample-strip" aria-label="內建示範樣本">
-          <div class="sample-intro">
-            <p class="label">先試一次</p>
-            <h3>選一份明確標示的示範</h3>
+        <div class="guide-choices" role="group" aria-label="新手教學">
+          <button type="button" data-guide="samples" aria-controls="guide-samples" aria-pressed="true">用範例看懂報告</button>
+          <button type="button" data-guide="records" aria-controls="guide-records" aria-pressed="false">檢查自己的紀錄</button>
+          <button type="button" data-guide="research" aria-controls="guide-research" aria-pressed="false">請 AI 找策略</button>
+        </div>
+        <div id="guide-samples" class="guide-panel">
+          <p class="guide-intro">選市場後會開啟示範報告。先找「完整性」，再看扣除成本後平均每筆賺或賠多少。</p>
+          <div class="sample-strip" aria-label="內建示範樣本">
+            <div class="sample-intro">
+              <p class="label">先試一次</p>
+              <h3>選一份示範紀錄</h3>
+            </div>
+            <button class="sample-button" type="button" data-sample="tw">
+              <span>台股</span><small>高風險交易範例</small>
+            </button>
+            <button class="sample-button" type="button" data-sample="us">
+              <span>美股</span><small>練習判讀跨期持倉</small>
+            </button>
+            <button class="sample-button" type="button" data-sample="crypto">
+              <span>加密貨幣</span><small>運氣與波動範例</small>
+            </button>
           </div>
-          <button class="sample-button" type="button" data-sample="tw">
-            <span>台股</span><small>高風險交易範例</small>
-          </button>
-          <button class="sample-button" type="button" data-sample="us">
-            <span>美股</span><small>正向樣本範例</small>
-          </button>
-          <button class="sample-button" type="button" data-sample="crypto">
-            <span>加密貨幣</span><small>運氣與波動範例</small>
-          </button>
         </div>
 
-        <ol class="flow-list">
-          <li><span>1</span><div><strong>試看樣本</strong><p>先認識完整性、階段與研究檢查表。</p></div></li>
-          <li><span>2</span><div><strong>帶入紀錄</strong><p>匯入 CSV／JSON／Excel，或手動新增已平倉交易。</p></div></li>
-          <li><span>3</span><div><strong>讀完警告</strong><p>先看資料缺口，再看統計結果；「無法計算」不等於 0。</p></div></li>
-          <li><span>4</span><div><strong>下載留存</strong><p>報告與紀錄請主動下載；分析可能使用本機暫存檔，正常結束會清理，非預期中止可能留下系統暫存。</p></div></li>
-          <li><span>5</span><div><strong>只做紙上專案</strong><p>產生可填寫策略的 PaperBroker 鷹架；這個 GUI 不提供實盤。</p></div></li>
-        </ol>
+        <div id="guide-records" class="guide-panel" hidden>
+          <h3>先選對輸入方式</h3>
+          <ol class="guide-steps">
+            <li><strong>有券商檔案</strong>到「交易紀錄」選「匯入現有檔案」，使用完整已平倉紀錄，包含虧損。先核對幣別、進出場時間與費用。</li>
+            <li><strong>只有幾筆交易</strong>選「手動記一筆已平倉交易」。券商若已顯示淨虧 120 元，填入 -120 和 TWD，費稅留白。每筆按「加入本次表格」，最後按「分析目前紀錄」。</li>
+            <li><strong>下次要接著記</strong>先「下載目前紀錄 CSV」，再用「載入先前逐筆紀錄」還原。載入會取代表格。分析結果則另存「HTML 報告」。</li>
+          </ol>
+          <button type="button" class="primary-button" data-go="records">前往交易紀錄</button>
+        </div>
+
+        <div id="guide-research" class="guide-panel" hidden>
+          <h3>選市場，產生給 AI 的研究指令</h3>
+          <p class="guide-intro">這裡只產生文字。使用 Windows 可攜版時，請在 Codex 開啟解壓後的 AI-Research 資料夾，貼上指令並送出。使用原始碼時，請開啟含有「AI 優勢策略探索」技能的專案。</p>
+          <fieldset id="guide-markets">
+            <legend>研究市場（可複選）</legend>
+            <label><input type="checkbox" value="台股與台股 ETF" checked>台股與 ETF</label>
+            <label><input type="checkbox" value="美股與美股 ETF" checked>美股與 ETF</label>
+            <label><input type="checkbox" value="加密現貨" checked>加密現貨</label>
+          </fieldset>
+          <label class="guide-cadence" for="guide-frequency">多久方便看一次？</label>
+          <select id="guide-frequency">
+            <option value="">還不確定，請 AI 說明需要的時間</option>
+            <option value="我每週只能看一次，請優先研究每週決策、換手較低的規則。">每週一次</option>
+            <option value="我可以每天收盤後看一次，只研究收盤後能判斷的規則。">每天收盤後</option>
+          </select>
+          <div class="guide-prompt">
+            <div class="guide-actions">
+              <label for="guide-text">研究指令</label>
+              <button id="guide-copy" type="button" class="primary-button">複製指令</button>
+            </div>
+            <textarea id="guide-text" rows="6" readonly spellcheck="false" aria-describedby="guide-copy-status"></textarea>
+            <p id="guide-copy-status" class="field-hint" role="status" aria-live="polite"></p>
+          </div>
+          <details>
+            <summary>怎麼知道策略真的通過？</summary>
+            <p>先看扣成本後能否贏過買進持有，再看雙倍成本、最大回撤和多次嘗試後的統計校正。完整交易指從進場到出場算一次。</p>
+            <p>例如有 90 次完整交易、雙倍成本下仍有正超額，但校正後 p 值為 1，高於 0.05 門檻。這組規則會被淘汰。結果顯示「空籃」時，先看失敗原因。</p>
+            <p>最後確認要使用從未參與挑選的保留期。「紙上專案」是可下載的練習程式，策略研究的入籃結果請看 AI 交付的驗證紀錄。</p>
+          </details>
+        </div>
 
         <div class="amber-note">
           <strong>真實下單：未提供</strong>
@@ -142,7 +183,7 @@
                 <label>標的代號 <span aria-hidden="true">*</span>
                   <input name="symbol" maxlength="64" required autocomplete="off" placeholder="例如 2330、AAPL">
                 </label>
-                <label>已實現淨損益
+              <label>已實現淨損益（已扣成本）
                   <input name="pnl" inputmode="decimal" autocomplete="off" placeholder="例如 -1250">
                 </label>
                 <label>損益幣別 <span aria-hidden="true">*</span>
@@ -166,7 +207,7 @@
                     <option value="short">做空</option>
                   </select>
                 </label>
-                <label>實際進場日期／時間（選填）
+              <label>實際進場日期／時間（前後段驗證需要）
                   <input name="entry_time" type="datetime-local">
                 </label>
                 <label class="wide-field">當時的進場理由／標籤（選填）
@@ -176,12 +217,12 @@
 
               <details class="advanced-fields">
                 <summary>不知道淨損益？改填進出場價、數量與費用</summary>
-                <p>若淨損益留白，進場價、出場價、數量與方向都必須完整；台股請填股數（1張=1,000股）。</p>
+                <p>淨損益留白時，請填方向、進出場價、數量及買賣合計費稅。台股請填股數（1 張 = 1,000 股）。若已填券商淨損益，請勿重複扣費。</p>
                 <div class="field-grid">
                   <label>進場價<input name="entry_price" inputmode="decimal" autocomplete="off"></label>
                   <label>出場價<input name="exit_price" inputmode="decimal" autocomplete="off"></label>
                   <label>數量（台股請填股數）<input name="quantity" inputmode="decimal" autocomplete="off"></label>
-                  <label>手續費與稅<input name="fees" inputmode="decimal" autocomplete="off"></label>
+                  <label>買賣合計手續費與稅<input name="fees" inputmode="decimal" autocomplete="off"></label>
                 </div>
               </details>
 
@@ -211,8 +252,8 @@
             </div>
             <div class="button-row">
               <button id="download-template" class="quiet-button" type="button">下載空白 CSV 範本</button>
-              <button id="download-records" class="quiet-button" type="button">下載目前紀錄 CSV</button>
-              <button id="analyze-records" class="primary-button" type="button">分析目前紀錄</button>
+              <button id="download-records" class="quiet-button" type="button" disabled>下載目前紀錄 CSV</button>
+              <button id="analyze-records" class="primary-button" type="button" disabled>分析目前紀錄</button>
             </div>
           </div>
           <div class="table-scroll" tabindex="0" aria-label="手動紀錄表格，可水平捲動">
@@ -402,6 +443,12 @@
 
         <div id="analysis-content" hidden>
           <div id="origin-banner" class="source-banner"></div>
+          <aside id="sample-guide" class="sample-guide" hidden aria-label="示範報告導讀">
+            <strong>跟著這份範例讀報告</strong>
+            <p id="sample-guide-summary"></p>
+            <button type="button" data-go="records" class="quiet-button">換成我的紀錄</button>
+            <button type="button" id="guide-research-link" class="quiet-button">學習用 AI 找策略</button>
+          </aside>
 
           <div class="result-priority-grid">
             <article class="result-block integrity-block">
@@ -458,6 +505,7 @@
                 <div id="holdout-chart" class="chart-canvas"></div>
                 <div id="holdout-cards" class="segment-cards"></div>
                 <p id="holdout-headline" class="chart-summary"></p>
+                <p id="holdout-purged" class="chart-summary" hidden></p>
                 <details class="chart-details"><summary>這個切分能說什麼、不能說什麼</summary><ul id="holdout-notes"></ul></details>
               </article>
 
