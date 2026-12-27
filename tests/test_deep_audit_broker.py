@@ -571,8 +571,8 @@ def test_standalone_broker_lib_parity_with_core_sources(tmp_path):
         sys.modules.pop(module_name, None)
 
 
-def test_pyproject_dev_extra_includes_pyyaml_only():
+def test_pyproject_dev_extra_keeps_yaml_and_guide_renderer_out_of_core():
     text = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
-    assert 'dev = ["pytest>=7.0", "PyYAML>=6.0"]' in text
+    assert 'dev = ["pytest>=7.0", "PyYAML>=6.0", "Markdown==3.8.2"]' in text
     # core stays zero-dependency
     assert "dependencies = []" in text
