@@ -126,7 +126,9 @@ class EvidenceTests(unittest.TestCase):
 
     def test_manifest_pin_and_sibling_boundary(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp) / "run"
+            # Match review_run's resolved root. Windows hosted runners may
+            # supply a short path or a junction for the system temp folder.
+            root = Path(tmp).resolve(strict=True) / "run"
             root.mkdir()
             evidence = root / "abc"
             evidence.write_bytes(b"ABC")
