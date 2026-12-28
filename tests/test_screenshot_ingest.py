@@ -164,6 +164,63 @@ def test_side_buy_is_action_not_long_even_in_english():
     assert result.value("entry_price") is None
 
 
+def test_direction_values_do_not_overlap_other_fields():
+    from core.ingest.screenshot import _direction_fragments
+
+    row = " | ".join(["Position Side: Short", "Action: Sell", "Shares: 3"] * 40)
+    values = list(_direction_fragments([(7, row)], 0))
+    assert [(kind, text) for kind, text, _ in values] == [
+        ("side", "Short"), ("action", "Sell"),
+    ] * 40
+    assert sum(len(text) for _, text, _ in values) <= len(row)
+    assert all(evidence is row for _, _, evidence in values)
+
+
+def test_direction_conflict_on_one_line_requires_review():
+    result = parse_ocr_text("方向: 做多 | 方向: 做空\n買進均價: 110\n賣出均價: 120")
+    assert {c.candidate_value for c in result.candidates_for("side")} == {"long", "short"}
+    assert result.value("side") is None
+    assert result.value("entry_price") is None
+    assert result.value("exit_price") is None
+    assert any("多個高信心值" in message for message in result.warnings)
+
+
+def test_direction_continuation_stops_at_a_new_field():
+    result = parse_ocr_text("持 倉 方 向：\n\n做 空 | 動作：賣 出")
+    assert result.value("side") == "short"
+    assert result.value("action") == "sell"
+    assert result.selected_fields["side"].line_number == 1
+    assert "↵" in result.selected_fields["side"].evidence
+    for text in ("Side:\nTicker: LONG", "方向： | Ticker: SHORT", "Side: | Buy Price: 20"):
+        result = parse_ocr_text(text)
+        assert result.value("side") is None
+        assert result.value("action") is None
+
+
+def test_only_last_empty_field_can_use_next_line():
+    from core.ingest.screenshot import _direction_fragments
+
+    lines = [(1, "Side: | Action: | 方向:"), (3, "做多")]
+    assert [(kind, text) for kind, text, _ in _direction_fragments(lines, 0)] == [
+        ("side", "做多"),
+    ]
+
+
+def test_side_and_action_keep_distinct_meanings():
+    result = parse_ocr_text("Position Side: SELL TO OPEN | ACTION: Buy")
+    assert result.value("side") == "short"
+    assert result.value("action") == "buy"
+    assert result.selected_fields["action"].confidence == 0.96
+    result = parse_ocr_text("Side: Buy | Action: Sell")
+    assert result.value("action") is None
+    assert result.value("side") is None
+
+
+def test_long_field_is_not_truncated_before_a_conflict():
+    result = parse_ocr_text("Side: LONG " + ("note " * 40) + "SHORT")
+    assert result.value("side") is None
+
+
 def test_conflicting_high_confidence_values_are_not_selected():
     result = parse_ocr_text("股票代號: 2330\n股票代號: 2317\n方向: 做多")
 

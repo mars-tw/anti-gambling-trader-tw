@@ -595,11 +595,14 @@ def _extract_number_candidates(lines: list[tuple[int, str]]) -> list[FieldCandid
     return candidates
 
 
+_SYMBOL_LABELS = (
+    "股票代號", "證券代號", "商品代號", "標的代號", "代號", "SYMBOL", "TICKER", "標的", "商品",
+)
+
+
 def _extract_symbol_candidates(lines: list[tuple[int, str]]) -> list[FieldCandidate]:
     candidates: list[FieldCandidate] = []
-    label_re = _label_pattern(
-        ("股票代號", "證券代號", "商品代號", "標的代號", "代號", "SYMBOL", "TICKER", "標的", "商品")
-    )
+    label_re = _label_pattern(_SYMBOL_LABELS)
     code_re = re.compile(
         r"(?:\$)?(?:"
         r"\d{4,6}[A-Z]?"
@@ -690,12 +693,48 @@ def _extract_symbol_candidates(lines: list[tuple[int, str]]) -> list[FieldCandid
     return candidates
 
 
+_SIDE_LABELS = ("交易方向", "持倉方向", "多空方向", "方向", "多空", "POSITION SIDE", "SIDE")
+_ACTION_LABELS = ("買賣方向", "買賣別", "交易動作", "成交別", "動作", "ACTION")
+_OTHER_LABELS = (
+    *_SYMBOL_LABELS,
+    *(label for rule in _NUMBER_RULES for label in rule.labels),
+    *(label for _, labels, _, _ in _TIME_RULES for label in labels),
+)
+_DIRECTION_FIELDS = re.compile(
+    f"(?P<side>{_label_pattern(_SIDE_LABELS).pattern})|"
+    f"(?P<action>{_label_pattern(_ACTION_LABELS).pattern})|"
+    f"(?:{_label_pattern(_OTHER_LABELS).pattern})",
+    re.IGNORECASE,
+)
+
+
+def _direction_fragments(
+    lines: list[tuple[int, str]], index: int,
+) -> Iterable[tuple[str, str, str]]:
+    """只讀到下一個已知欄位，保留整行證據。每行最多查閱下一行一次。"""
+    _, line = lines[index]
+    matches = _DIRECTION_FIELDS.finditer(line)
+    current = next(matches, None)
+    while current is not None:
+        following = next(matches, None)
+        kind = current.lastgroup
+        if kind:
+            end = following.start() if following else len(line)
+            fragment = line[current.end():end].strip(" |｜")
+            if fragment:
+                yield kind, fragment, line
+            elif following is None and index + 1 < len(lines):
+                _, continuation = lines[index + 1]
+                boundary = _DIRECTION_FIELDS.search(continuation)
+                end = boundary.start() if boundary else len(continuation)
+                fragment = continuation[:end].strip(" |｜")
+                if fragment:
+                    yield kind, fragment, f"{line} ↵ {continuation}"
+        current = following
+
+
 def _extract_direction_candidates(lines: list[tuple[int, str]]) -> list[FieldCandidate]:
     candidates: list[FieldCandidate] = []
-    side_label_re = _label_pattern(
-        ("交易方向", "持倉方向", "多空方向", "方向", "多空", "POSITION SIDE", "SIDE")
-    )
-    action_label_re = _label_pattern(("買賣方向", "買賣別", "交易動作", "成交別", "動作", "ACTION"))
 
     def side_from(fragment: str) -> tuple[str, str] | None:
         compact = re.sub(r"[：:=\s]", "", fragment).lower()
@@ -725,23 +764,17 @@ def _extract_direction_candidates(lines: list[tuple[int, str]]) -> list[FieldCan
             return "sell", "畫面明示賣出動作；賣出不一定等於做空，可能是多單出場"
         return None
 
-    for index, (_, line) in enumerate(lines):
-        for match in side_label_re.finditer(line):
-            fragment, evidence, line_no = _value_fragment(lines, index, match)
-            parsed = side_from(fragment)
-            if parsed:
+    for index, (line_no, line) in enumerate(lines):
+        for kind, fragment, evidence in _direction_fragments(lines, index):
+            if kind == "side" and (parsed := side_from(fragment)):
                 value, basis = parsed
                 candidates.append(FieldCandidate("side", value, fragment, 0.98, evidence, line_no, basis))
             elif action := action_from(fragment):
                 # 常見英文券商寫 Side: Buy/Sell。這仍只是成交動作，不把 Buy
                 # 偷換成 Long，也不把 Sell 偷換成 Short。
                 value, basis = action
-                candidates.append(FieldCandidate("action", value, fragment, 0.94, evidence, line_no, basis))
-        for match in action_label_re.finditer(line):
-            fragment, evidence, line_no = _value_fragment(lines, index, match)
-            if parsed := action_from(fragment):
-                value, basis = parsed
-                candidates.append(FieldCandidate("action", value, fragment, 0.96, evidence, line_no, basis))
+                confidence = 0.94 if kind == "side" else 0.96
+                candidates.append(FieldCandidate("action", value, fragment, confidence, evidence, line_no, basis))
 
         # 沒有欄位標籤時，只接受整行就是足夠明確的方向字樣。不能在
         # 「Ticker: LONG」或商品名稱中看到 LONG/SHORT 就推測持倉方向。
