@@ -7,7 +7,7 @@ description: "用工作台內建範例看懂數字，練習存回 CSV，再把�
 
 **只想讓 AI 找策略，直接看[第三個練習](#ai)。** 想先熟悉畫面，從第一個練習開始。全程可以只用公開資料和範例，不需要券商帳號。
 
-**[下載 Windows 版 0.4.2](https://github.com/mars-tw/anti-gambling-trader-tw/releases/download/v0.4.2/AntiGamblingTrader-windows-x64.zip)**。下載完成後，按滑鼠右鍵選「全部解壓縮」，開啟 `AntiGamblingTrader`，雙擊 `AntiGamblingTrader.exe`，選「本機瀏覽器版」。只需解壓一次。若瀏覽器沒打開，從「本機工作階段」複製網址貼進瀏覽器。保留整個資料夾，程式會用到裡面的其他檔案。
+**[下載 Windows 版 0.4.3](https://github.com/mars-tw/anti-gambling-trader-tw/releases/download/v0.4.3/AntiGamblingTrader-windows-x64.zip)**。下載完成後，按滑鼠右鍵選「全部解壓縮」，開啟 `AntiGamblingTrader`，雙擊 `AntiGamblingTrader.exe`，選「本機瀏覽器版」。只需解壓一次。若瀏覽器沒打開，從「本機工作階段」複製網址貼進瀏覽器。保留整個資料夾，程式會用到裡面的其他檔案。
 
 看到「開始使用」的三個選項就可以練習。前兩個練習不需要 Codex、Python 或金鑰。若下載的是原始碼，請參考[快速上手](quickstart.md)。
 
@@ -44,7 +44,7 @@ description: "用工作台內建範例看懂數字，練習存回 CSV，再把�
 <a id="ai"></a>
 ## 3. 不懂指標，也可以請 AI 找策略
 
-這一步需要另外使用 Codex。Windows 版已附技能，若只想使用技能，可[單獨下載 AI 策略技能](https://github.com/mars-tw/anti-gambling-trader-tw/releases/download/v0.4.2/ai-strategy-discovery.zip)並解壓縮。兩種下載都會得到 `AI-Research` 資料夾。使用獨立技能包可直接複製下方範例指令。
+這一步需要另外使用 Codex。Windows 版已附技能，若只想使用技能，可[單獨下載 AI 策略技能](https://github.com/mars-tw/anti-gambling-trader-tw/releases/download/v0.4.3/ai-strategy-discovery.zip)並解壓縮。兩種下載都會得到 `AI-Research` 資料夾。使用獨立技能包可直接複製下方範例指令。
 
 1. 在「開始使用」選「請 AI 找策略」。勾選台股與 ETF、美股與 ETF 或加密現貨，可複選，再選方便看盤的頻率。
 2. 按「複製指令」。若系統無法寫剪貼簿，指令會被選取，按 Ctrl+C 或使用裝置的「複製」。
