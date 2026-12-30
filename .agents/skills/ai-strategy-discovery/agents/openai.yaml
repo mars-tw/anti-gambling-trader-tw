@@ -6,7 +6,7 @@
 
 interface:
   display_name: "AI 優勢策略探索"
-  short_description: "自選台股、美股和加密現貨，實測新策略或核對回測結果與紙上籃"
+  short_description: "自選台股、美股和加密現貨，做跨標的輪動、樣本外驗證和紙上策略淘汰"
   default_prompt: "使用 $ai-strategy-discovery，讓我選市場與可看盤時間，先用白話說明成本和驗證門檻，再做公開資料研究，不下單。"
 policy:
   allow_implicit_invocation: true

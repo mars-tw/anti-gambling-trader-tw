@@ -38,7 +38,8 @@ _SKILL_PATH = Path(".agents/skills/ai-strategy-discovery")
 _SKILL_FILES = (
     "SKILL.md", "agents/openai.yaml", "references/markets.md",
     "references/protocol.md", "references/workspace-integration.md",
-    "scripts/review_run.py",
+    "references/rotation.md", "scripts/review_run.py", "scripts/rotation.py",
+    "scripts/rotation_study.py", "scripts/paper_review.py",
 )
 _DELIVERY_README = """反詐投資王 Windows 版
 
