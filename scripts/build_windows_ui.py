@@ -62,6 +62,8 @@ _DELIVERY_README = """反詐投資王 Windows 版
 「請 AI 找策略」可選市場和看盤頻率。另開 Codex，選取同層的 AI-Research 資料夾，再貼上指令。
 產生文字時不會傳送帳戶資料，不會啟動回測或下單。
 
+安全政策與私人通報方式請見同層的 SECURITY.md。請勿在公開 Issue 張貼憑證或交易紀錄。
+
 授權：本專案採 MIT License，詳見同資料夾的 LICENSE。第三方授權見 THIRD_PARTY_LICENSES\\NOTICE.txt。
 """
 
@@ -430,6 +432,8 @@ def _write_starter(root: Path, bundle: Path, output: Path) -> None:
     for filename in _SKILL_FILES:
         relative = _SKILL_PATH / filename
         files[relative] = _project_file(root, relative)
+    policy = _project_file(root, Path("SECURITY.md"))
+    _ensure_output_file(bundle, "SECURITY.md").write_bytes(policy)
     target = _ensure_output_file(output, "ai-strategy-discovery.zip")
     with zipfile.ZipFile(target, "x", compression=zipfile.ZIP_DEFLATED) as archive:
         for relative, data in files.items():
@@ -437,6 +441,7 @@ def _write_starter(root: Path, bundle: Path, output: Path) -> None:
             _ensure_output_file(folder, relative.name).write_bytes(data)
             archive.writestr("AI-Research/" + relative.as_posix(), data)
         archive.writestr("AI-Research/新手教學.html", guide)
+        archive.writestr("AI-Research/SECURITY.md", policy)
 
 
 def build(output: Path) -> tuple[Path, Path]:

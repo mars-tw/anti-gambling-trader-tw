@@ -450,6 +450,7 @@ def _cmd_scan_screenshot(args) -> int:
 
     from .ingest.beginner import build_beginner_form, build_review_questions
     from .ingest.screenshot import (
+        MAX_OCR_CHARS,
         OCRUnavailableError,
         STRATEGY_NOTICE,
         parse_ocr_text,
@@ -482,7 +483,7 @@ def _cmd_scan_screenshot(args) -> int:
         else:
             text_input = args.text
             if args.text_file:
-                text_input = _read_file_text(args.text_file)
+                text_input = _read_file_text(args.text_file, max_chars=MAX_OCR_CHARS)
                 if text_input is None:
                     return 1
             result = parse_ocr_text(
@@ -796,8 +797,8 @@ def _build_parser() -> argparse.ArgumentParser:
     shot.add_argument(
         "image", nargs="?", metavar="IMAGE", help="三選一：券商/圖表截圖路徑"
     )
-    shot.add_argument("--text-file", help="三選一：已由手機或系統 OCR 匯出的文字檔")
-    shot.add_argument("--text", help="三選一：直接貼入 OCR 文字")
+    shot.add_argument("--text-file", help="三選一：OCR 文字檔，最多 65,536 個字元")
+    shot.add_argument("--text", help="三選一：直接貼入 OCR 文字，最多 65,536 個字元")
     shot.add_argument("--language", default="chi_tra+eng", help="Tesseract 語言")
     shot.add_argument(
         "--threshold", type=float, default=0.80,
@@ -1135,18 +1136,24 @@ def main(argv: list[str] | None = None) -> int:
     return 0
 
 
-def _read_file_text(path_str: str) -> str | None:
+def _read_file_text(path_str: str, *, max_chars: int | None = None) -> str | None:
     """讀文字檔,對散戶友善:自動處理 BOM 與 Big5/cp950,錯誤給人話而非 traceback。
 
     回傳 None 表示讀取失敗(錯誤訊息已印到 stderr,呼叫端直接 return 1)。
     """
     p = Path(path_str)
+
+    def read(encoding: str) -> str:
+        # 多讀一個字元，讓解析器能區分剛好達上限和超量，絕不默默截斷。
+        with p.open("r", encoding=encoding) as stream:
+            return stream.read() if max_chars is None else stream.read(max_chars + 1)
+
     try:
         # utf-8-sig 順便吃掉 Windows 記事本常見的 UTF-8 BOM
-        return p.read_text(encoding="utf-8-sig")
+        return read("utf-8-sig")
     except UnicodeDecodeError:
         try:
-            return p.read_text(encoding="cp950")   # 台灣常見的 Big5 舊檔
+            return read("cp950")   # 台灣常見的 Big5 舊檔
         except (UnicodeDecodeError, OSError):
             print(
                 f"錯誤:無法解讀 {path_str} 的文字編碼。"

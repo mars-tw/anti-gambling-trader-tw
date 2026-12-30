@@ -2,13 +2,15 @@
 
 [繁體中文](README.md)
 
-[Windows x64 ZIP](https://github.com/mars-tw/anti-gambling-trader-tw/releases/download/v0.4.3/AntiGamblingTrader-windows-x64.zip) · [Beginner guide in Traditional Chinese](docs/beginner.md) · [Standalone AI research skill](https://github.com/mars-tw/anti-gambling-trader-tw/releases/download/v0.4.3/ai-strategy-discovery.zip)
+[Security policy](SECURITY.md) · [Report a vulnerability privately](https://github.com/mars-tw/anti-gambling-trader-tw/security/advisories/new). Keep account details and credentials out of reports.
+
+[Windows x64 ZIP](https://github.com/mars-tw/anti-gambling-trader-tw/releases/download/v0.4.4/AntiGamblingTrader-windows-x64.zip) · [Beginner guide in Traditional Chinese](docs/beginner.md) · [Standalone AI research skill](https://github.com/mars-tw/anti-gambling-trader-tw/releases/download/v0.4.4/ai-strategy-discovery.zip)
 
 Extract the entire ZIP, run `AntiGamblingTrader.exe` and choose browser mode. The portable app includes an offline guide and three sample markets. For optional strategy research, open the included `AI-Research` folder in Codex and paste the prompt from the workbench. Codex is a separate application.
 
 ## Beginner GUI first (about five minutes after installation)
 
-Version 0.4.3 provides one local UI in two user-selected shells:
+Version 0.4.4 provides one local UI in two user-selected shells:
 
 - **Local browser mode** uses only the Python standard library and opens in your default browser.
 - **Desktop window mode** loads the exact same URL and service in a native WebView window.
@@ -60,9 +62,9 @@ Automation can use `--no-open --ready-file ui-ready.json`. The ready JSON contai
 local URL, PID, mode, instance ID, and ready state—never the session nonce—and an existing file
 is never overwritten. Maintainers can build a Windows onedir bundle and ZIP from an environment
 with PyInstaller and `.[dev,desktop,excel,data-api]` installed by running
-`python scripts/build_windows_ui.py --output dist/v0.4.3` in a fresh output directory. Windows users can download the
-[v0.4.3 portable ZIP](https://github.com/mars-tw/anti-gambling-trader-tw/releases/download/v0.4.3/AntiGamblingTrader-windows-x64.zip)
-from the [v0.4.3 release page](https://github.com/mars-tw/anti-gambling-trader-tw/releases/tag/v0.4.3).
+`python scripts/build_windows_ui.py --output dist/v0.4.4` in a fresh output directory. Windows users can download the
+[v0.4.4 portable ZIP](https://github.com/mars-tw/anti-gambling-trader-tw/releases/download/v0.4.4/AntiGamblingTrader-windows-x64.zip)
+from the [v0.4.4 release page](https://github.com/mars-tw/anti-gambling-trader-tw/releases/tag/v0.4.4).
 
 > **Live trading is not provided.** On the **API Data** page only, the GUI accepts credentials that
 > the user enters directly for read-only data. They are session-only by default and enter Windows
@@ -84,7 +86,7 @@ analyzes trade records locally and does not upload them. If you give files, scre
 to Claude Code or another cloud AI, the content may be transmitted and retained under that provider's
 policy; mask names, account numbers, LINE IDs, and other identifiers first. See the
 [official Claude Code data-usage documentation](https://code.claude.com/docs/en/data-usage).
-Some generated project charts may load an external CDN; the 0.4.3 workbench evidence SVGs, API candles, and HTML
+Some generated project charts may load an external CDN; the 0.4.4 workbench evidence SVGs, API candles, and HTML
 exports do not. Broker/API paths explicitly connect to their external services.
 
 > A tool that is **honest to the point of being unlikable**. It will not tell you "you will make money" —
@@ -225,6 +227,7 @@ python -m core.cli fit-check my_trades.csv
 
 # 3. Scan a LINE export or review fields extracted from a screenshot
 python -m core.cli scan-text --file LINE-chat.txt
+# OCR text is limited to 65,536 characters. Split longer records between trades.
 python -m core.cli scan-screenshot broker.png
 
 # 4. No data yet? Preview both outcomes with bundled examples

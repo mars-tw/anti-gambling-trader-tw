@@ -62,6 +62,16 @@ def _post(server: UIServer, path: str, payload: dict):
     return _request(server, "POST", path, payload, token=server.token)
 
 
+def test_request_body_limit_in_bytes_and_recovery(ui_server, monkeypatch):
+    assert server_module._MAX_HTTP_BODY == 3 * 1024 * 1024
+    sample = {"sample": "us"}
+    size = len(json.dumps(sample, separators=(",", ":")).encode("utf-8"))
+    monkeypatch.setattr(server_module, "_MAX_HTTP_BODY", size)
+    assert _post(ui_server, "/api/analyze", {"sample": "usb"})[0] == 413
+    assert _post(ui_server, "/api/analyze", {"sample": "美"})[0] == 413
+    assert _post(ui_server, "/api/analyze", sample)[0] == 200
+
+
 def _explicit_currency_csv(count: int = 12) -> bytes:
     columns = [
         "代號", "方向", "進場時間", "出場時間", "進場價", "出場價",
