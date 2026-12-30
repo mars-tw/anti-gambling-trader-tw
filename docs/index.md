@@ -5,7 +5,7 @@ description: 免費開源工具:掃描投資群話術、用統計判斷交易優
 
 # 反詐投資王
 
-**[下載 Windows 版 0.4.3](https://github.com/mars-tw/anti-gambling-trader-tw/releases/download/v0.4.3/AntiGamblingTrader-windows-x64.zip)** · [單獨下載 AI 策略技能](https://github.com/mars-tw/anti-gambling-trader-tw/releases/download/v0.4.3/ai-strategy-discovery.zip)
+**[下載 Windows 版 0.4.4](https://github.com/mars-tw/anti-gambling-trader-tw/releases/download/v0.4.4/AntiGamblingTrader-windows-x64.zip)** · [單獨下載 AI 策略技能](https://github.com/mars-tw/anti-gambling-trader-tw/releases/download/v0.4.4/ai-strategy-discovery.zip)
 
 下載後選「全部解壓縮」，雙擊資料夾內的 `AntiGamblingTrader.exe`，選「本機瀏覽器版」。Windows 10／11 x64 不必安裝 Python。另附 `新手教學.html`，離線也能讀。
 

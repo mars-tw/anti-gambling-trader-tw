@@ -26,6 +26,7 @@ from typing import Callable, Iterable
 
 
 DEFAULT_ACCEPTANCE_THRESHOLD = 0.80
+MAX_OCR_CHARS = 65_536
 
 # 對外欄位名稱刻意和 loader 的標準欄位一致；額外的 action / buy_price /
 # sell_price / fill_price / trade_time 是「尚不能安全對應」的中介欄位。
@@ -1013,7 +1014,7 @@ def parse_ocr_text(
     """把券商截圖 OCR 文字解析為有信心與證據的欄位候選。
 
     Args:
-        text: OCR 後的純文字；可直接貼上或由任意 OCR 引擎取得。
+        text: OCR 後的純文字，最多 65,536 個字元。超過時整筆拒絕，避免截斷遺漏衝突欄位。
         acceptance_threshold: 自動帶入欄位的最低信心，預設且最低為 0.80；
                               呼叫端只能提高門檻，不能降低安全底線。
         source: 來源識別字串，供 UI / audit log 顯示。
@@ -1024,6 +1025,10 @@ def parse_ocr_text(
 
     if not isinstance(text, str):
         raise TypeError("text 必須是字串")
+    if len(text) > MAX_OCR_CHARS:
+        raise ValueError(
+            f"OCR 文字超過 {MAX_OCR_CHARS:,} 個字元。請按完整交易分段後重新辨識。"
+        )
     # 門檻只允許調高、不能調低。否則呼叫端把門檻設成 0.5，就會讓缺年份
     # 的時間或遺失正負號的損益變成「安全值」，等於繞過低信心不猜的承諾。
     if not DEFAULT_ACCEPTANCE_THRESHOLD <= acceptance_threshold <= 1.0:
@@ -1142,6 +1147,7 @@ def parse_screenshot_image(
 
 __all__ = [
     "DEFAULT_ACCEPTANCE_THRESHOLD",
+    "MAX_OCR_CHARS",
     "FIELD_LABELS",
     "PRIMARY_FIELDS",
     "STRATEGY_NOTICE",
