@@ -39,7 +39,7 @@ _SKILL_FILES = (
     "SKILL.md", "agents/openai.yaml", "references/markets.md",
     "references/protocol.md", "references/workspace-integration.md",
     "references/rotation.md", "scripts/review_run.py", "scripts/rotation.py",
-    "scripts/rotation_study.py", "scripts/paper_review.py",
+    "scripts/rotation_study.py", "scripts/paper_review.py", "scripts/review_strategies.py",
 )
 _DELIVERY_README = """反詐投資王 Windows 版
 
