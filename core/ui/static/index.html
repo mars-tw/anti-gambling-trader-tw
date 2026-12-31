@@ -2,6 +2,7 @@
 <html lang="zh-Hant">
 <head>
   <meta charset="utf-8">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath fill='%230f766e' d='M16 1 29 6V15Q28 25 16 31 4 25 3 15V6Z'/%3E%3Cpath d='m9 16 5 5 9-11' fill='none' stroke='white' stroke-width='3'/%3E%3C/svg%3E">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light">
   <meta name="ui-token" content="__UI_TOKEN__">
@@ -56,7 +57,7 @@
     <main id="workspace" class="workspace" tabindex="-1">
       <header class="topline">
         <div>
-          <p class="eyebrow">反詐投資王 · 0.4.4</p>
+          <p class="eyebrow">反詐投資王 · 0.4.5</p>
           <h1>交易紀錄與策略研究</h1>
         </div>
         <div class="local-note">
@@ -357,7 +358,7 @@
                     </select>
                   </label>
                   <label>連線名稱（進階）
-                    <input id="credential-profile" name="profile" value="default" pattern="[a-z0-9][a-z0-9_-]{0,31}" maxlength="32" autocomplete="off" required>
+                    <input id="credential-profile" name="profile" value="default" pattern="[a-z0-9][a-z0-9_\-]{0,31}" maxlength="32" autocomplete="off" required>
                   </label>
                   <label>API Key
                     <input id="credential-key" name="api_key" type="password" maxlength="512" autocomplete="off" spellcheck="false">

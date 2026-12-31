@@ -20,10 +20,13 @@ def test_portable_guide_and_skill_are_self_contained(tmp_path):
     ))
     assert "<script" not in guide and '.md"' not in guide
     for asset in ("AntiGamblingTrader-windows-x64.zip", "ai-strategy-discovery.zip"):
-        assert f"/releases/download/v{__version__}/{asset}" in guide
+        assert f"/releases/latest/download/{asset}" in guide
+    assert f"v{__version__}" in guide and "跨標的" in guide
     with zipfile.ZipFile(tmp_path / "ai-strategy-discovery.zip") as archive:
         names = archive.namelist()
-        assert len(names) == len(set(names)) == 9
+        assert len(names) == len(set(names)) == len(windows._SKILL_FILES) + 3
+        for script in ("rotation.py", "rotation_study.py", "paper_review.py", "review_strategies.py"):
+            assert "AI-Research/" + windows._SKILL_PATH.as_posix() + "/scripts/" + script in names
         policy = (root / "SECURITY.md").read_bytes()
         assert (bundle / "SECURITY.md").read_bytes() == policy
         assert archive.read("AI-Research/SECURITY.md") == policy
